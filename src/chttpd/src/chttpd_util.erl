@@ -131,8 +131,9 @@ scrub_mochiweb_client_req(ClientReq) ->
     Headers = mochiweb_request:get(headers, ClientReq),
     Headers1 = mochiweb_headers:delete_any("Authorization", Headers),
     Headers2 = mochiweb_headers:delete_any("Cookie", Headers1),
-    Headers3 = mochiweb_headers:delete_any("X-Auth-CouchDB-Token", Headers2),
-    mochiweb_request:new(Socket, Opts, Method, Path, Version, Headers3).
+    Headers3 = mochiweb_headers:delete_any("Proxy-Authorization", Headers2),
+    Headers4 = mochiweb_headers:delete_any("X-Auth-CouchDB-Token", Headers3),
+    mochiweb_request:new(Socket, Opts, Method, Path, Version, Headers4).
 
 mochiweb_client_req_set(ClientReq) ->
     % Remove any sensitive info in case process dict gets dumped
