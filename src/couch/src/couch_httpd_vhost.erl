@@ -326,19 +326,20 @@ split_host_port(HostAsString) ->
             {split_host(HostAsString), '*'};
         N ->
             HostPart = string:substr(HostAsString, 1, N - 1),
-            case
-                (catch list_to_integer(
+            try
+                list_to_integer(
                     string:substr(
                         HostAsString,
                         N + 1,
                         length(HostAsString)
                     )
-                ))
+                )
             of
-                {'EXIT', _} ->
-                    {split_host(HostAsString), '*'};
                 Port ->
                     {split_host(HostPart), Port}
+            catch
+                _:_ ->
+                    {split_host(HostAsString), '*'}
             end
     end.
 

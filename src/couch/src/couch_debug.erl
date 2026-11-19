@@ -557,10 +557,13 @@ busy(ProcessList, Threshold) when Threshold > 0 ->
 busy(ProcessList, Threshold, Property) when Threshold > 0 ->
     lists:filter(
         fun(Process) ->
-            case (catch process_info(get_pid(Process), Property)) of
+            try process_info(get_pid(Process), Property) of
                 {Property, Value} when is_integer(Value) andalso Value > Threshold ->
                     true;
                 _ ->
+                    false
+            catch
+                _:_ ->
                     false
             end
         end,
@@ -717,9 +720,11 @@ info(Port, Info) when is_port(Port) ->
 port_info(Port, Items) ->
     lists:foldl(
         fun(Item, Acc) ->
-            case (catch erlang:port_info(Port, Item)) of
+            try erlang:port_info(Port, Item) of
                 {Item, _Value} = Info -> [Info | Acc];
                 _Else -> Acc
+            catch
+                _:_ -> Acc
             end
         end,
         [],
@@ -1229,7 +1234,7 @@ setup() ->
 teardown({_InitialPid, Processes, _Tree}) ->
     [
         begin
-            (catch unlink(Pid)),
+            couch_util:safe_unlink(Pid),
             exit(Pid, kill)
         end
      || Pid <- Processes

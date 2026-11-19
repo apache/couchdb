@@ -198,7 +198,13 @@ get_view_index_state(Db, DDoc, ViewName, Args0, RetryCount) ->
             case Args#mrargs.update of
                 lazy ->
                     spawn(fun() ->
-                        catch couch_index:get_state(Pid, UpdateSeq)
+                        try
+                            couch_index:get_state(Pid, UpdateSeq)
+                        catch
+                            throw:Term -> Term;
+                            exit:Reason -> {'EXIT', Reason};
+                            error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+                        end
                     end),
                     couch_index:get_state(Pid, 0);
                 false ->

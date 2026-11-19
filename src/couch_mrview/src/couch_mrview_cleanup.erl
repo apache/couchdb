@@ -66,7 +66,11 @@ cleanup_processes(ShardName, #{} = Sigs) when is_binary(ShardName) ->
                 error ->
                     case couch_index_server:shard_index_pid(ShardName, Sig) of
                         {ok, IndexPid} ->
-                            (catch gen_server:cast(IndexPid, {ddoc_updated, {not_found, deleted}}));
+                            try
+                                gen_server:cast(IndexPid, {ddoc_updated, {not_found, deleted}})
+                            catch
+                                _:_ -> ok
+                            end;
                         not_found ->
                             ok
                     end

@@ -31,7 +31,7 @@ teardown({TaskStatusPid, TaskUpdaterPid, Ctx}) ->
         timeout_error,
         ?TIMEOUT
     ),
-    catch exit(TaskUpdaterPid, kill),
+    couch_util:safe_exit(TaskUpdaterPid, kill),
     test_util:stop(Ctx).
 
 couch_task_status_test_() ->

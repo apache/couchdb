@@ -194,9 +194,23 @@ run(State, [<<"reduce">>, Funs, KVs, _Ctx]) ->
         ),
     Keys2 = lists:reverse(Keys),
     Vals2 = lists:reverse(Vals),
-    {State, catch reduce(State, Funs, Keys2, Vals2, false)};
+    {State,
+        try
+            reduce(State, Funs, Keys2, Vals2, false)
+        catch
+            throw:Term -> Term;
+            exit:Reason -> {'EXIT', Reason};
+            error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+        end};
 run(State, [<<"rereduce">>, Funs, Vals, _Ctx]) ->
-    {State, catch reduce(State, Funs, null, Vals, true)};
+    {State,
+        try
+            reduce(State, Funs, null, Vals, true)
+        catch
+            throw:Term -> Term;
+            exit:Reason -> {'EXIT', Reason};
+            error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+        end};
 run(#evstate{ddocs = DDocs} = State, [<<"ddoc">>, <<"new">>, DDocId, DDoc]) ->
     DDocs2 = store_ddoc(DDocs, DDocId, DDoc),
     {State#evstate{ddocs = DDocs2}, true};
@@ -226,53 +240,83 @@ ddoc(State, {DDoc}, [FunPath, Args]) ->
     ddoc(State, makefun(State, BFun, {DDoc}), FunPath, Args).
 
 ddoc(State, {_, Fun}, [<<"validate_doc_update">>], Args) ->
-    {State, (catch apply(Fun, Args))};
+    {State,
+        try
+            apply(Fun, Args)
+        catch
+            throw:Term -> Term;
+            exit:Reason -> {'EXIT', Reason};
+            error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+        end};
 ddoc(State, {_, Fun}, [<<"rewrites">>], Args) ->
-    {State, (catch apply(Fun, Args))};
+    {State,
+        try
+            apply(Fun, Args)
+        catch
+            throw:Term -> Term;
+            exit:Reason -> {'EXIT', Reason};
+            error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+        end};
 ddoc(State, {_, Fun}, [<<"filters">> | _], [Docs, Req]) ->
     FilterFunWrapper = fun(Doc) ->
-        case catch Fun(Doc, Req) of
-            true -> true;
-            false -> false;
-            {'EXIT', Error} -> couch_log:error("~p", [Error])
+        try
+            Fun(Doc, Req)
+        catch
+            T:R:S -> couch_log:error("~p", [{T, {R, S}}])
         end
     end,
     Resp = lists:map(FilterFunWrapper, Docs),
     {State, [true, Resp]};
 ddoc(State, {_, Fun}, [<<"views">> | _], [Docs]) ->
     MapFunWrapper = fun(Doc) ->
-        case catch Fun(Doc) of
+        try Fun(Doc) of
             undefined -> true;
             ok -> false;
             false -> false;
-            [_ | _] -> true;
-            {'EXIT', Error} -> couch_log:error("~p", [Error])
+            [_ | _] -> true
+        catch
+            T:R:S -> couch_log:error("~p", [{T, {R, S}}])
         end
     end,
     Resp = lists:map(MapFunWrapper, Docs),
     {State, [true, Resp]};
 ddoc(State, {_, Fun}, [<<"shows">> | _], Args) ->
     Resp =
-        case (catch apply(Fun, Args)) of
+        try apply(Fun, Args) of
             FunResp when is_list(FunResp) ->
                 FunResp;
             {FunResp} ->
                 [<<"resp">>, {FunResp}];
             FunResp ->
                 FunResp
+        catch
+            throw:Term -> Term;
+            exit:Reason -> {'EXIT', Reason};
+            error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
         end,
     {State, Resp};
 ddoc(State, {_, Fun}, [<<"updates">> | _], Args) ->
     Resp =
-        case (catch apply(Fun, Args)) of
+        try apply(Fun, Args) of
             [JsonDoc, JsonResp] ->
                 [<<"up">>, JsonDoc, JsonResp]
+        catch
+            throw:Term -> Term;
+            exit:Reason -> {'EXIT', Reason};
+            error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
         end,
     {State, Resp};
 ddoc(State, {Sig, Fun}, [<<"lists">> | _], Args) ->
     Self = self(),
     SpawnFun = fun() ->
-        LastChunk = (catch apply(Fun, Args)),
+        LastChunk =
+            try
+                apply(Fun, Args)
+            catch
+                throw:Term -> Term;
+                exit:Reason -> {'EXIT', Reason};
+                error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+            end,
         case start_list_resp(Self, Sig) of
             started ->
                 receive
@@ -394,7 +438,7 @@ makefun(_State, Source, BindFuns) when is_list(BindFuns) ->
     FunStr = binary_to_list(Source),
     {ok, Tokens, _} = erl_scan:string(FunStr),
     Form =
-        case (catch erl_parse:parse_exprs(Tokens)) of
+        case erl_parse:parse_exprs(Tokens) of
             {ok, [ParsedForm]} ->
                 ParsedForm;
             {error, {LineNum, _Mod, [Mesg, Params]}} = Error ->
@@ -435,11 +479,15 @@ foldrows(GetRow, ProcRow, Acc) ->
         nil ->
             {ok, Acc};
         Row ->
-            case (catch ProcRow(Row, Acc)) of
+            try ProcRow(Row, Acc) of
                 {ok, Acc2} ->
                     foldrows(GetRow, ProcRow, Acc2);
                 {stop, Acc2} ->
                     {ok, Acc2}
+            catch
+                throw:Term -> Term;
+                exit:Reason -> {'EXIT', Reason};
+                error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
             end
     end.
 

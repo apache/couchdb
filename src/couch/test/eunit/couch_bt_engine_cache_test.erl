@@ -43,7 +43,7 @@ setup() ->
 teardown({Ctx, [_ | _] = Pids}) ->
     lists:foreach(
         fun(Pid) ->
-            catch unlink(Pid),
+            couch_util:safe_unlink(Pid),
             exit(Pid, kill)
         end,
         Pids

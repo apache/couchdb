@@ -28,9 +28,10 @@
 % then it sends the response from the query server to the http client.
 
 maybe_open_doc(Db, DocId) ->
-    case catch couch_httpd_db:couch_doc_open(Db, DocId, nil, [conflicts]) of
-        #doc{} = Doc -> Doc;
-        {not_found, _} -> nil
+    try couch_httpd_db:couch_doc_open(Db, DocId, nil, [conflicts]) of
+        #doc{} = Doc -> Doc
+    catch
+        _:_ -> nil
     end.
 
 handle_doc_show_req(

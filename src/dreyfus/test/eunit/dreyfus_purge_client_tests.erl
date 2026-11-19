@@ -56,7 +56,7 @@ setup() ->
     DbName.
 
 teardown(DbName) ->
-    catch meck:unload(),
+    meck:unload(),
     couch_server:delete(DbName, [?ADMIN_CTX]).
 
 ddoc() ->

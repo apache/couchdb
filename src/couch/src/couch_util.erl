@@ -49,6 +49,8 @@
 -export([hibernate_after/1]).
 -export([gunzip_with_limit/1, gunzip_with_limit/2]).
 -export([binary_to_term_safe/1, binary_to_term_safe/2]).
+-export([safe_couch_db_close/1, safe_exit/2, safe_unlink/1]).
+-export([safe_suspend_process/1, safe_suspend_process/2, safe_resume_process/1]).
 
 -include_lib("couch/include/couch_db.hrl").
 
@@ -119,18 +121,24 @@ fold_files2([], _Dir, _RegExp, _Recursive, _Fun, Acc) ->
     Acc;
 fold_files2([File | Rest], Dir, RegExp, Recursive, Fun, Acc0) ->
     FullName = filename:join(Dir, File),
-    case (catch re:run(File, RegExp, [{capture, none}])) of
+    try re:run(File, RegExp, [{capture, none}]) of
         match ->
             Acc1 = Fun(FullName, Acc0),
             fold_files2(Rest, Dir, RegExp, Recursive, Fun, Acc1);
         _ ->
-            case Recursive andalso filelib:is_dir(FullName) of
-                true ->
-                    Acc1 = fold_files1(FullName, RegExp, Recursive, Fun, Acc0),
-                    fold_files2(Rest, Dir, RegExp, Recursive, Fun, Acc1);
-                false ->
-                    fold_files2(Rest, Dir, RegExp, Recursive, Fun, Acc0)
-            end
+            fold_rest_files(Rest, Dir, RegExp, Recursive, Fun, Acc0, FullName)
+    catch
+        _:_ ->
+            fold_rest_files(Rest, Dir, RegExp, Recursive, Fun, Acc0, FullName)
+    end.
+
+fold_rest_files(RestFiles, Dir, RegExp, Recursive, Fun, Acc0, FullName) ->
+    case Recursive andalso filelib:is_dir(FullName) of
+        true ->
+            Acc1 = fold_files1(FullName, RegExp, Recursive, Fun, Acc0),
+            fold_files2(RestFiles, Dir, RegExp, Recursive, Fun, Acc1);
+        false ->
+            fold_files2(RestFiles, Dir, RegExp, Recursive, Fun, Acc0)
     end.
 
 % works like list_to_existing_atom, except can be list or binary and it
@@ -155,8 +163,8 @@ shutdown_sync(Pid) when not is_pid(Pid) ->
 shutdown_sync(Pid) ->
     MRef = monitor(process, Pid),
     try
-        catch unlink(Pid),
-        catch exit(Pid, shutdown),
+        safe_unlink(Pid),
+        safe_exit(Pid, shutdown),
         receive
             {'DOWN', MRef, _, _, _} ->
                 ok
@@ -554,7 +562,7 @@ with_db(DbName, Fun) when is_binary(DbName) ->
             try
                 Fun(Db)
             after
-                catch couch_db:close(Db)
+                safe_couch_db_close(Db)
             end;
         Else ->
             throw(Else)
@@ -872,4 +880,55 @@ gunzip_loop(Z, Limit, {Action, Output}, AccLen0, AccChunks) ->
             gunzip_loop(Z, Limit, zlib:safeInflate(Z, []), AccLen1, [Output | AccChunks]);
         false when Action == finished ->
             [Output | AccChunks]
+    end.
+
+safe_couch_db_close(Db) ->
+    safe_func(couch_db, close, [Db]).
+%%    try
+%%        couch_db:close(Db)
+%%    catch
+%%        _:_ -> ok
+%%    end.
+
+safe_exit(Pid, Reason) ->
+    safe_func(erlang, exit, [Pid, Reason]).
+%%    try
+%%        exit(Pid, Reason)
+%%    catch
+%%        _:_ -> ok
+%%    end.
+
+safe_unlink(Pid) ->
+    safe_func(erlang, unlink, [Pid]).
+%%    try
+%%        unlink(Pid)
+%%    catch
+%%        _:_ -> ok
+%%    end.
+
+safe_resume_process(Pid) ->
+    safe_func(erlang, resume_process, [Pid]).
+%%    try
+%%        erlang:resume_process(Pid)
+%%    catch
+%%        _:_ -> ok
+%%    end.
+
+safe_suspend_process(Pid) ->
+    safe_func(erlang, suspend_process, [Pid]).
+%%    safe_suspend_process(Pid, []).
+
+safe_suspend_process(Pid, Options) ->
+    safe_func(erlang, suspend_process, [Pid, Options]).
+%%    try
+%%        erlang:suspend_process(Pid, Options)
+%%    catch
+%%        _:_ -> ok
+%%    end.
+
+safe_func(M, F, A) ->
+    try
+        apply(M, F, A)
+    catch
+        _:_ -> ok
     end.
