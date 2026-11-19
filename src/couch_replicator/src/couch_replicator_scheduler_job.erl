@@ -111,7 +111,13 @@ stop(Pid) when is_pid(Pid) ->
     % won't return ok but exit the calling process, usually the scheduler, so
     % we guard against that. See:
     %  https://www.erlang.org/doc/apps/stdlib/gen_server.html#stop/3
-    catch gen_server:stop(Pid, shutdown, ?STOP_TIMEOUT_MSEC),
+    try
+        gen_server:stop(Pid, shutdown, ?STOP_TIMEOUT_MSEC)
+    catch
+        throw:Term -> Term;
+        exit:ExitReason -> {'EXIT', ExitReason};
+        error:Error:Stacktrace -> {'EXIT', {Error, Stacktrace}}
+    end,
     exit(Pid, kill),
     receive
         {'DOWN', Ref, _, _, Reason} -> Reason
@@ -329,8 +335,8 @@ handle_info({'EXIT', Pid, normal}, #rep_state{workers = Workers} = State) ->
         %% not clear why a stop was here before
         %%{stop, {unknown_process_died, Pid, normal}, State};
         [] ->
-            catch unlink(State#rep_state.changes_manager),
-            catch exit(State#rep_state.changes_manager, kill),
+            couch_util:safe_unlink(State#rep_state.changes_manager),
+            couch_util:safe_exit(State#rep_state.changes_manager, kill),
             do_last_checkpoint(State);
         Workers2 ->
             {noreply, State#rep_state{workers = Workers2}}
@@ -991,7 +997,7 @@ update_checkpoint(Db, #doc{id = LogId, body = LogBody} = Doc) ->
         end
     catch
         throw:conflict ->
-            case (catch couch_replicator_api_wrap:open_doc(Db, LogId, [ejson_body])) of
+            try couch_replicator_api_wrap:open_doc(Db, LogId, [ejson_body]) of
                 {ok, #doc{body = LogBody, revs = {Pos, [RevId | _]}}} ->
                     % This means that we were able to update successfully the
                     % checkpoint doc in a previous attempt but we got a connection
@@ -1003,6 +1009,9 @@ update_checkpoint(Db, #doc{id = LogId, body = LogBody} = Doc) ->
                     {Pos, RevId};
                 _ ->
                     throw({checkpoint_commit_failure, conflict})
+            catch
+                _:_ ->
+                    throw({checkpoint_commit_failure, conflict})
             end
     end.
 
@@ -1011,13 +1020,27 @@ commit_to_both(Source, Target) ->
     ParentPid = self(),
     SrcCommitPid = spawn_link(
         fun() ->
-            Result = (catch couch_replicator_api_wrap:ensure_full_commit(Source)),
+            Result =
+                try
+                    couch_replicator_api_wrap:ensure_full_commit(Source)
+                catch
+                    throw:Term1 -> Term1;
+                    exit:Reason1 -> {'EXIT', Reason1};
+                    error:Reason1:Stacktrace1 -> {'EXIT', {Reason1, Stacktrace1}}
+                end,
             ParentPid ! {self(), Result}
         end
     ),
 
     % commit tgt sync
-    TargetResult = (catch couch_replicator_api_wrap:ensure_full_commit(Target)),
+    TargetResult =
+        try
+            couch_replicator_api_wrap:ensure_full_commit(Target)
+        catch
+            throw:Term2 -> Term2;
+            exit:Reason2 -> {'EXIT', Reason2};
+            error:Reason2:Stacktrace2 -> {'EXIT', {Reason2, Stacktrace2}}
+        end,
 
     SourceResult =
         receive
@@ -1132,11 +1155,13 @@ get_pending_count(St) ->
 get_pending_count_int(#rep_state{source = #httpdb{} = Db0} = St) ->
     {_, Seq} = St#rep_state.highest_seq_done,
     Db = Db0#httpdb{retries = 3},
-    case (catch couch_replicator_api_wrap:get_pending_count(Db, Seq)) of
+    try couch_replicator_api_wrap:get_pending_count(Db, Seq) of
         {ok, Pending} ->
             Pending;
         _ ->
             null
+    catch
+        _:_ -> null
     end;
 get_pending_count_int(#rep_state{source = Db} = St) ->
     {_, Seq} = St#rep_state.highest_seq_done,

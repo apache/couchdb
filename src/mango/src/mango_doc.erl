@@ -383,10 +383,13 @@ get_field(Props, Field, Validator) when is_binary(Field) ->
 get_field(Props, [], no_validation) ->
     Props;
 get_field(Props, [], Validator) ->
-    case (catch Validator(Props)) of
+    try Validator(Props) of
         true ->
             Props;
         _ ->
+            invalid_value
+    catch
+        _:_ ->
             invalid_value
     end;
 get_field({Props}, [Name | Rest], Validator) ->

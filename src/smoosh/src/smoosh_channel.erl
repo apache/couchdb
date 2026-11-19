@@ -496,10 +496,10 @@ do_resume(#state{active = Active} = State) ->
     State#state{paused = false}.
 
 suspend_pid(Pid) when is_pid(Pid) ->
-    catch erlang:suspend_process(Pid, [unless_suspending]).
+    couch_util:safe_suspend_process(Pid, [unless_suspending]).
 
 resume_pid(Pid) when is_pid(Pid) ->
-    catch erlang:resume_process(Pid).
+    couch_util:safe_resume_process(Pid).
 
 -ifdef(TEST).
 

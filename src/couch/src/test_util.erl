@@ -160,8 +160,15 @@ stop_sync(Pid, Fun, Timeout) when is_function(Fun) and is_pid(Pid) ->
     MRef = monitor(process, Pid),
     try
         begin
-            catch unlink(Pid),
-            Res = (catch Fun()),
+            couch_util:safe_unlink(Pid),
+            Res =
+                try
+                    Fun()
+                catch
+                    throw:Term -> Term;
+                    exit:Reason -> {'EXIT', Reason};
+                    error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+                end,
             receive
                 {'DOWN', MRef, _, _, _} ->
                     Res
@@ -269,8 +276,15 @@ with_processes_restart(Names, Fun, Timeout, Delay) ->
         [],
         Names
     ),
-    [catch unlink(Pid) || {_, Pid} <- Processes],
-    Res = (catch Fun()),
+    [couch_util:safe_unlink(Pid) || {_, Pid} <- Processes],
+    Res =
+        try
+            Fun()
+        catch
+            throw:Term -> Term;
+            exit:Reason -> {'EXIT', Reason};
+            error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+        end,
     {wait_start(Processes, Timeout, Delay), Res}.
 
 wait_start(Processses, TimeoutInSec, Delay) ->

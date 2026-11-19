@@ -224,8 +224,8 @@ init(_) ->
 
 terminate(Reason, State) ->
     couch_log:notice("~p terminate ~p ~p", [?MODULE, Reason, statefmt(State)]),
-    catch unlink(State#state.db_monitor),
-    catch exit(State#state.db_monitor, kill),
+    couch_util:safe_unlink(State#state.db_monitor),
+    couch_util:safe_exit(State#state.db_monitor, kill),
     lists:foreach(fun(Job) -> kill_job_int(Job) end, running_jobs()).
 
 handle_call(start, _From, #state{state = stopped} = State) ->

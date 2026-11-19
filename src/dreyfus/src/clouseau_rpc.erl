@@ -328,9 +328,11 @@ connected() ->
                     %  > clouseau_rpc:version().
                     %     {'EXIT',noconnection}
                     %
-                    case (catch version()) of
+                    try version() of
                         {ok, _} -> true;
                         _ -> false
+                    catch
+                        _:_ -> false
                     end;
                 _ ->
                     false

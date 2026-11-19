@@ -124,11 +124,10 @@ reschedule() ->
 
 -spec rep_state(rep_id()) -> #rep{} | nil.
 rep_state(RepId) ->
-    case (catch ets:lookup_element(?MODULE, RepId, #job.rep)) of
-        {'EXIT', {badarg, _}} ->
-            nil;
-        Rep ->
-            Rep
+    try
+        ets:lookup_element(?MODULE, RepId, #job.rep)
+    catch
+        error:badarg -> nil
     end.
 
 -spec job_summary(job_id(), non_neg_integer()) -> [_] | nil.
@@ -1504,7 +1503,7 @@ t_job_summary_proxy_fields(_) ->
 % Test helper functions
 
 setup_all() ->
-    catch ets:delete(?MODULE),
+    safe_ets_delete(?MODULE),
     meck:expect(config, get, 1, []),
     meck:expect(config, get, 2, undefined),
     meck:expect(couch_log, notice, 2, ok),
@@ -1519,8 +1518,15 @@ setup_all() ->
 
 teardown_all(_) ->
     couch_replicator_share:clear(),
-    catch ets:delete(?MODULE),
+    safe_ets_delete(?MODULE),
     meck:unload().
+
+safe_ets_delete(Table) ->
+    try
+        ets:delete(Table)
+    catch
+        _:_ -> ok
+    end.
 
 setup() ->
     meck:reset([

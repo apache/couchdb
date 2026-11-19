@@ -51,7 +51,7 @@ replication_id(#rep{} = Rep, 3) ->
 replication_id(#rep{} = Rep, 2) ->
     {ok, HostName} = inet:gethostname(),
     Port =
-        case (catch mochiweb_socket_server:get(couch_httpd, port)) of
+        try mochiweb_socket_server:get(couch_httpd, port) of
             P when is_number(P) ->
                 P;
             _ ->
@@ -60,6 +60,9 @@ replication_id(#rep{} = Rep, 2) ->
                 % TODO: we might be under an SSL socket server only, or both under
                 % SSL and a non-SSL socket.
                 % ... mochiweb_socket_server:get(https, port)
+                config:get_integer("httpd", "port", 5984)
+        catch
+            _:_ ->
                 config:get_integer("httpd", "port", 5984)
         end,
     Src = get_rep_endpoint(Rep#rep.source),

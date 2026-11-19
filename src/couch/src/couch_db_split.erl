@@ -218,8 +218,8 @@ stop_targets(#{} = Targets) ->
 stop_target_db(Db) ->
     couch_db:close(Db),
     Pid = couch_db:get_pid(Db),
-    catch unlink(Pid),
-    catch exit(Pid, kill),
+    couch_util:safe_unlink(Pid),
+    couch_util:safe_exit(Pid, kill),
     couch_server:unlock(couch_db:name(Db)),
     ok.
 

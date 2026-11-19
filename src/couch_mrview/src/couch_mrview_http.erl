@@ -180,24 +180,25 @@ all_docs_req(Req, Db, Keys) ->
 all_docs_req(Req, Db, Keys, NS) ->
     case is_restricted(Db, NS) of
         true ->
-            case (catch couch_db:check_is_admin(Db)) of
+            try couch_db:check_is_admin(Db) of
                 ok ->
-                    do_all_docs_req(Req, Db, Keys, NS);
-                _ when NS == <<"_local">> ->
-                    throw({forbidden, <<"Only admins can access _local_docs">>});
-                _ ->
-                    case is_public_fields_configured(Db) of
-                        true ->
-                            do_all_docs_req(Req, Db, Keys, NS);
-                        false ->
-                            throw(
-                                {forbidden,
-                                    <<"Only admins can access _all_docs", " of system databases.">>}
-                            )
-                    end
+                    do_all_docs_req(Req, Db, Keys, NS)
+            catch
+                _:_ ->
+                    do_all_docs_req_when_public_fields_configured(Req, Db, Keys, NS)
             end;
         false ->
             do_all_docs_req(Req, Db, Keys, NS)
+    end.
+
+do_all_docs_req_when_public_fields_configured(_Req, _Db, _Keys, ~"_local") ->
+    throw({forbidden, ~"Only admins can access _local_docs"});
+do_all_docs_req_when_public_fields_configured(Req, Db, Keys, NS) ->
+    case is_public_fields_configured(Db) of
+        true ->
+            do_all_docs_req(Req, Db, Keys, NS);
+        false ->
+            throw({forbidden, ~"Only admins can access _all_docs of system databases."})
     end.
 
 is_restricted(_Db, <<"_local">>) ->
@@ -253,11 +254,10 @@ set_namespace(NS, #mrargs{extra = Extra} = Args) ->
     Args#mrargs{extra = [{namespace, NS} | Extra]}.
 
 is_admin(Db) ->
-    case catch couch_db:check_is_admin(Db) of
-        {unauthorized, _} ->
-            false;
-        ok ->
-            true
+    try couch_db:check_is_admin(Db) of
+        ok -> true
+    catch
+        throw:{unauthorized, _} -> false
     end.
 
 % admin users always get all fields
@@ -679,13 +679,19 @@ parse_boolean(Val) ->
 parse_int(Val) when is_integer(Val) ->
     Val;
 parse_int(Val) ->
-    case (catch list_to_integer(Val)) of
+    try list_to_integer(Val) of
         IntVal when is_integer(IntVal) ->
             IntVal;
         _ ->
-            Msg = io_lib:format("Invalid value for integer: ~p", [Val]),
-            throw({query_parse_error, ?l2b(Msg)})
+            throw_query_parse_error(Val)
+    catch
+        _:_ ->
+            throw_query_parse_error(Val)
     end.
+
+throw_query_parse_error(Val) ->
+    Msg = io_lib:format("Invalid value for integer: ~p", [Val]),
+    throw({query_parse_error, ?l2b(Msg)}).
 
 parse_pos_int(Val) ->
     case parse_int(Val) of

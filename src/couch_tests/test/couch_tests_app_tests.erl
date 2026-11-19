@@ -104,7 +104,7 @@ mock(application) ->
     application.
 
 unmock(application) ->
-    catch meck:unload(application).
+    meck:unload(application).
 
 history(Module, Function) ->
     Self = self(),

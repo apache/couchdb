@@ -85,9 +85,11 @@ cluster_system_dbs() ->
 has_cluster_system_dbs([]) ->
     true;
 has_cluster_system_dbs([Db | Dbs]) ->
-    case catch fabric:get_db_info(Db) of
+    try fabric:get_db_info(Db) of
         {ok, _} -> has_cluster_system_dbs(Dbs);
         _ -> false
+    catch
+        _:_ -> false
     end.
 
 enable_cluster(Options) ->
