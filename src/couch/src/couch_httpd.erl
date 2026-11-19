@@ -180,7 +180,11 @@ start_link(Name, Options) ->
 
 stop() ->
     mochiweb_http:stop(couch_httpd),
-    catch mochiweb_http:stop(https).
+    try
+        mochiweb_http:stop(https)
+    catch
+        _:_ -> ok
+    end.
 
 set_auth_handlers() ->
     AuthenticationHandlers0 = config:get(
@@ -1532,9 +1536,12 @@ log_request_test_() ->
         fun() ->
             ok = meck:new([couch_log]),
             ok = meck:expect(couch_log, error, fun(Fmt, Args) ->
-                case catch io_lib_format:fwrite(Fmt, Args) of
-                    {'EXIT', Error} -> Error;
+                try io_lib_format:fwrite(Fmt, Args) of
                     _ -> ok
+                catch
+                    throw:_Term -> ok;
+                    exit:Reason -> Reason;
+                    error:Reason:Stacktrace -> {Reason, Stacktrace}
                 end
             end)
         end,

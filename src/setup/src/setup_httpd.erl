@@ -174,10 +174,16 @@ handle_action(_, _) ->
     {error, <<"Invalid Action'">>}.
 
 get_body(Req) ->
-    case catch couch_httpd:json_body_obj(Req) of
+    try couch_httpd:json_body_obj(Req) of
         {Body} ->
             Body;
         Else ->
-            couch_log:notice("Body Fail: ~p~n", [Else]),
-            couch_httpd:send_error(Req, 400, <<"bad_request">>, <<"Missing JSON body'">>)
+            log_and_send_error(Req, Else)
+    catch
+        T:R:S ->
+            log_and_send_error(Req, {T, {R, S}})
     end.
+
+log_and_send_error(Req, Error) ->
+    couch_log:notice("Body Fail: ~p~n", [Error]),
+    couch_httpd:send_error(Req, 400, <<"bad_request">>, <<"Missing JSON body'">>).

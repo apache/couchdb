@@ -690,15 +690,21 @@ fsync(Fd) ->
     Res.
 
 find_header(Fd, Block) ->
-    case (catch load_header(Fd, Block)) of
+    try load_header(Fd, Block) of
         {ok, Bin} ->
             {ok, Bin};
         _Error ->
-            ReadCount = config:get_integer(
-                "couchdb", "find_header_read_count", ?DEFAULT_READ_COUNT
-            ),
-            find_header(Fd, Block - 1, ReadCount)
+            find_header_with_read_count(Fd, Block)
+    catch
+        _:_ ->
+            find_header_with_read_count(Fd, Block)
     end.
+
+find_header_with_read_count(Fd, Block) ->
+    ReadCount = config:get_integer(
+        "couchdb", "find_header_read_count", ?DEFAULT_READ_COUNT
+    ),
+    find_header(Fd, Block - 1, ReadCount).
 
 load_header(Fd, Block) ->
     {ok, <<1, HeaderLen:32/integer, RestBlock/binary>>} =
@@ -763,10 +769,13 @@ find_header(Fd, Block, ReadCount) ->
 find_newest_header(_Fd, []) ->
     not_found;
 find_newest_header(Fd, [{Location, Size} | LocationSizes]) ->
-    case (catch load_header(Fd, Location, Size)) of
+    try load_header(Fd, Location, Size) of
         {ok, HeaderBin} ->
             {ok, Location, HeaderBin};
         _Error ->
+            find_newest_header(Fd, LocationSizes)
+    catch
+        _:_ ->
             find_newest_header(Fd, LocationSizes)
     end.
 

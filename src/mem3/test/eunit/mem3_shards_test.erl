@@ -78,7 +78,13 @@ partitioned_shards_recreated_properly(#{dbname := DbName, dbdoc := DbDoc}) ->
         true,
         test_util:wait_value(
             fun() ->
-                catch is_partitioned(Shard)
+                try
+                    is_partitioned(Shard)
+                catch
+                    throw:Term -> Term;
+                    exit:Reason -> {'EXIT', Reason};
+                    error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+                end
             end,
             true
         )

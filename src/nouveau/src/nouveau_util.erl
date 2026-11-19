@@ -79,9 +79,11 @@ design_doc_to_indexes(DbName, #doc{body = {Fields}} = Doc) ->
             {IndexNames, _} = lists:unzip(IndexList),
             lists:flatmap(
                 fun(IndexName) ->
-                    case (catch design_doc_to_index(DbName, Doc, IndexName)) of
+                    try design_doc_to_index(DbName, Doc, IndexName) of
                         {ok, #index{} = Index} -> [Index];
                         _ -> []
+                    catch
+                        _:_ -> []
                     end
                 end,
                 IndexNames

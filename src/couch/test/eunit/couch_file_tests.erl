@@ -30,6 +30,13 @@ teardown(Fd) ->
         false -> ok
     end.
 
+safe_file_close(Module, Fd) ->
+    try
+        Module:close(Fd)
+    catch
+        _:_ -> ok
+    end.
+
 open_close_test_() ->
     {
         "Test for proper file open and close",
@@ -239,7 +246,7 @@ should_not_read_beyond_eof(_) ->
     ?assertMatch(
         {error, {read_beyond_eof, Filepath, _, _, _, _}}, couch_file:pread_binary(Fd, Pos)
     ),
-    catch file:close(Fd).
+    safe_file_close(file, Fd).
 
 should_not_read_beyond_eof_when_externally_truncated(_) ->
     {ok, Fd} = couch_file:open(?tempfile(), [create, overwrite]),
@@ -256,7 +263,7 @@ should_not_read_beyond_eof_when_externally_truncated(_) ->
     ?assertMatch(
         {error, {read_beyond_eof, Filepath, _, _, _, _}}, couch_file:pread_binary(Fd, Pos)
     ),
-    catch file:close(Fd).
+    safe_file_close(file, Fd).
 
 should_catch_pread_failure(_) ->
     {ok, Fd} = couch_file:open(?tempfile(), [create, overwrite]),
@@ -265,7 +272,7 @@ should_catch_pread_failure(_) ->
     meck:expect(file, pread, 2, {error, einval}),
     unlink(Fd),
     ?assertMatch({error, {pread, Filepath, einval, {0, _}}}, couch_file:pread_terms(Fd, [Pos])),
-    catch file:close(Fd).
+    safe_file_close(file, Fd).
 
 should_truncate(Fd) ->
     {ok, 0, _} = couch_file:append_term(Fd, foo),
@@ -311,7 +318,7 @@ should_open_read_only(Fd) ->
     ?assertMatch({error, _}, couch_file:append_binary(Fd1, <<"bar">>)),
     ?assertMatch({error, _}, couch_file:append_term(Fd1, bar)),
     ?assertMatch({error, _}, couch_file:append_terms(Fd1, [bar, baz])),
-    catch couch_file:close(Fd1).
+    safe_file_close(couch_file, Fd1).
 
 should_apply_overwrite_create_option(Fd) ->
     {_, Path} = couch_file:process_info(Fd),
@@ -412,7 +419,7 @@ should_detect_eof_mismatch(_) ->
     ?assertMatch(
         {error, {eof_mismatch, 4, 0, _}}, couch_file:write_header(Fd, ~"1111")
     ),
-    catch couch_file:close(Fd).
+    safe_file_close(couch_file, Fd).
 
 header_test_() ->
     {
@@ -923,7 +930,7 @@ t_can_detect_block_corruption_with_xxhash({_Ctx, Path}) ->
     {ok, Header} = couch_file:read_header(Fd1),
     ?assertEqual(header, Header),
     ?assertExit({file_corruption, <<"file corruption">>}, couch_file:pread_binary(Fd1, Pos)),
-    catch couch_file:close(Fd1).
+    safe_file_close(couch_file, Fd1).
 
 t_can_detect_block_corruption_with_legacy_checksum({_Ctx, Path}) ->
     disable_xxhash(),
@@ -943,7 +950,7 @@ t_can_detect_block_corruption_with_legacy_checksum({_Ctx, Path}) ->
     {ok, Header} = couch_file:read_header(Fd1),
     ?assertEqual(header, Header),
     ?assertExit({file_corruption, <<"file corruption">>}, couch_file:pread_binary(Fd1, Pos)),
-    catch couch_file:close(Fd1).
+    safe_file_close(couch_file, Fd1).
 
 enable_xxhash() ->
     reset_legacy_checksum_stats(),

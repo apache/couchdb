@@ -256,7 +256,7 @@ handle_info(_Msg, State) ->
     {noreply, State}.
 
 terminate(_Reason, #state{access_cleaner = CPid}) ->
-    catch unlink(CPid),
+    couch_util:safe_unlink(CPid),
     exit(CPid, kill),
     Fun = fun(#channel{pid = P}, _) ->
         smoosh_channel:close(P)

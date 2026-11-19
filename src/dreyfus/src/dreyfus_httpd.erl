@@ -439,13 +439,19 @@ parse_bool_param(Name, Val) ->
 parse_int_param(_, Val) when is_integer(Val) ->
     Val;
 parse_int_param(Name, Val) ->
-    case (catch list_to_integer(Val)) of
+    try list_to_integer(Val) of
         IntVal when is_integer(IntVal) ->
             IntVal;
         _ ->
-            Msg = io_lib:format("Invalid value for ~s: ~p", [Name, Val]),
-            throw({query_parse_error, ?l2b(Msg)})
+            throw_query_parse_error(Name, Val)
+    catch
+        _:_ ->
+            throw_query_parse_error(Name, Val)
     end.
+
+throw_query_parse_error(Name, Val) ->
+    Msg = io_lib:format("Invalid value for ~s: ~p", [Name, Val]),
+    throw({query_parse_error, ?l2b(Msg)}).
 
 parse_positive_int_param(Name, Val, Prop, Default) ->
     MaximumVal = list_to_integer(

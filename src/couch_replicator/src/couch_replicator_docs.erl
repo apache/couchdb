@@ -267,12 +267,15 @@ before_doc_update_owner(Name, Name, Db, #doc{} = Doc) ->
     ok = check_stored_owner(Name, Db, Doc),
     Doc;
 before_doc_update_owner(Other, Name, Db, #doc{body = {Body}} = Doc) ->
-    case (catch couch_db:check_is_admin(Db)) of
+    try couch_db:check_is_admin(Db) of
         ok when Other =:= null ->
             Doc#doc{body = {?replace(Body, ?OWNER, Name)}};
         ok ->
             Doc;
         _ ->
+            throw({forbidden, ?OWNER_ERR})
+    catch
+        _:_ ->
             throw({forbidden, ?OWNER_ERR})
     end.
 
@@ -301,28 +304,34 @@ after_doc_read(#doc{body = {Body}} = Doc, Db) ->
     IsReplicator = lists:member(?REPLICATOR_ROLE, Roles),
     % Internal replicator opens dbs with the ?ADMIN_CTX macro
     IsInternalRepl = (Ctx == ?ADMIN_USER),
-    case (catch couch_db:check_is_admin(Db)) of
+    try couch_db:check_is_admin(Db) of
         ok ->
             Doc;
         _ ->
-            case get_value(?OWNER, Body) of
-                Name ->
-                    Doc;
-                _Other when (IsReplicator orelse IsInternalRepl) ->
-                    % When the replicator itself updates the doc don't patch it with a fake
-                    % rev and strip the creds
-                    Doc;
-                _Other ->
-                    % Not admin, user name doesn't match, and it's not the
-                    % replicator app: this is another user reading it. Strip
-                    % the creds and make up a fake "rev" since we're returning
-                    % a technically non-existent document body
-                    NewBody = strip_body_credentials(Body),
-                    #doc{revs = {Pos, [_ | Revs]}} = Doc,
-                    NewDoc = Doc#doc{body = {NewBody}, revs = {Pos - 1, Revs}},
-                    NewRevId = couch_db:new_revid(NewDoc),
-                    NewDoc#doc{revs = {Pos, [NewRevId | Revs]}}
-            end
+            doc_or_redacted_doc(Doc, Name, IsReplicator, IsInternalRepl)
+    catch
+        _:_ ->
+            doc_or_redacted_doc(Doc, Name, IsReplicator, IsInternalRepl)
+    end.
+
+doc_or_redacted_doc(#doc{body = {Body}} = Doc, Name, IsReplicator, IsInternalRepl) ->
+    case get_value(?OWNER, Body) of
+        Name ->
+            Doc;
+        _Other when (IsReplicator orelse IsInternalRepl) ->
+            % When the replicator itself updates the doc don't patch it with a fake
+            % rev and strip the creds
+            Doc;
+        _Other ->
+            % Not admin, user name doesn't match, and it's not the
+            % replicator app: this is another user reading it. Strip
+            % the creds and make up a fake "rev" since we're returning
+            % a technically non-existent document body
+            NewBody = strip_body_credentials(Body),
+            #doc{revs = {Pos, [_ | Revs]}} = Doc,
+            NewDoc = Doc#doc{body = {NewBody}, revs = {Pos - 1, Revs}},
+            NewRevId = couch_db:new_revid(NewDoc),
+            NewDoc#doc{revs = {Pos, [NewRevId | Revs]}}
     end.
 
 -define(CREDS, [~"source", ~"target", ~"proxy", ~"source_proxy", ~"target_proxy"]).
