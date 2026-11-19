@@ -36,8 +36,8 @@ setup(_) ->
 
 teardown(Db) ->
     FilePath = couch_db:get_filepath(Db),
-    (catch couch_db:close(Db)),
-    (catch file:delete(FilePath)).
+    couch_db:close(Db),
+    file:delete(FilePath).
 
 teardown(rename, Db) ->
     config:set("couchdb", "enable_database_recovery", "false", false),

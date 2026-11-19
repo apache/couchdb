@@ -72,7 +72,7 @@ stop() ->
 
 handle_call({check_request, Req}, _From, State) when is_function(State, 1) ->
     Resp2 =
-        case (catch State(Req)) of
+        try State(Req) of
             {ok, Resp} ->
                 {reply, {ok, Resp}, was_ok};
             {raw, Resp} ->
@@ -81,6 +81,9 @@ handle_call({check_request, Req}, _From, State) when is_function(State, 1) ->
                 {reply, {chunked, Resp}, was_ok};
             Error ->
                 {reply, {error, Error}, not_ok}
+        catch
+            T:R:S ->
+                {reply, {error, {T, {R, S}}}, not_ok}
         end,
     Req:cleanup(),
     Resp2;

@@ -162,7 +162,7 @@ terminate(_Reason, St) ->
     % Blow away any current opener if it exists
     if
         not is_pid(Pid) -> ok;
-        true -> catch exit(Pid, kill)
+        true -> couch_util:safe_exit(Pid, kill)
     end,
     ok.
 
@@ -213,7 +213,7 @@ handle_cast(refresh, #st{opener = Ref} = St) when is_reference(Ref) ->
     },
     {noreply, NewSt};
 handle_cast(refresh, #st{opener = Pid} = St) when is_pid(Pid) ->
-    catch exit(Pid, kill),
+    couch_util:safe_exit(Pid, kill),
     receive
         {'DOWN', _, _, Pid, _} -> ok
     end,

@@ -109,39 +109,27 @@ view_type(Props, Options) ->
 
 fetch_internal(DDocName, FilterName, Source) ->
     Db =
-        case (catch couch_replicator_api_wrap:db_open(Source)) of
+        try couch_replicator_api_wrap:db_open(Source) of
             {ok, Db0} ->
                 Db0;
             DbError ->
-                DbErrorMsg = io_lib:format(
-                    "Could not open source database `~s`: ~s",
-                    [
-                        couch_replicator_api_wrap:db_uri(Source),
-                        couch_util:to_binary(DbError)
-                    ]
-                ),
-                throw({fetch_error, iolist_to_binary(DbErrorMsg)})
+                throw_db_fetch_error(Source, DbError)
+        catch
+            _:DbReason ->
+                throw_db_fetch_error(Source, DbReason)
         end,
     try
         Body =
-            case
-                (catch couch_replicator_api_wrap:open_doc(
-                    Db, <<"_design/", DDocName/binary>>, [ejson_body]
-                ))
+            try
+                couch_replicator_api_wrap:open_doc(Db, <<"_design/", DDocName/binary>>, [ejson_body])
             of
                 {ok, #doc{body = Body0}} ->
                     Body0;
                 DocError ->
-                    DocErrorMsg = io_lib:format(
-                        "Couldn't open document `_design/~s` from source "
-                        "database `~s`: ~s",
-                        [
-                            DDocName,
-                            couch_replicator_api_wrap:db_uri(Source),
-                            couch_util:to_binary(DocError)
-                        ]
-                    ),
-                    throw({fetch_error, iolist_to_binary(DocErrorMsg)})
+                    throw_ddoc_fetch_error(Source, DDocName, DocError)
+            catch
+                _:DocReason ->
+                    throw_ddoc_fetch_error(Source, DDocName, DocReason)
             end,
         try
             Code = couch_util:get_nested_json_value(
@@ -164,6 +152,29 @@ fetch_internal(DDocName, FilterName, Source) ->
     after
         couch_replicator_api_wrap:db_close(Db)
     end.
+
+throw_db_fetch_error(Source, Error) ->
+    throw_fetch_error(
+        "Could not open source database `~s`: ~s",
+        [
+            couch_replicator_api_wrap:db_uri(Source),
+            couch_util:to_binary(Error)
+        ]
+    ).
+
+throw_ddoc_fetch_error(Source, DDocName, DocError) ->
+    throw_fetch_error(
+        "Couldn't open document `_design/~s` from source database `~s`: ~s",
+        [
+            DDocName,
+            couch_replicator_api_wrap:db_uri(Source),
+            couch_util:to_binary(DocError)
+        ]
+    ).
+
+throw_fetch_error(Fmt, Args) ->
+    ErrorMsg = io_lib:format(Fmt, Args),
+    throw({fetch_error, iolist_to_binary(ErrorMsg)}).
 
 -spec query_params([_]) -> {[_]}.
 query_params(Options) ->

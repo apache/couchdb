@@ -305,7 +305,14 @@ should_terminate(Pid) ->
         ?assert(is_process_alive(Pid)),
 
         EventMgr = whereis(config_event),
-        EventMgrWasAlive = (catch is_process_alive(EventMgr)),
+        EventMgrWasAlive =
+            try
+                is_process_alive(EventMgr)
+            catch
+                throw:Term -> Term;
+                exit:Reason -> {'EXIT', Reason};
+                error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+            end,
 
         Ref = monitor(process, Pid),
 

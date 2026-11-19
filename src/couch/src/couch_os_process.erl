@@ -69,10 +69,10 @@ readline(#os_proc{port = Port} = OsProc, Acc) ->
         {Port, {data, {eol, Data}}} ->
             lists:reverse(Acc, Data);
         {Port, Err} ->
-            catch port_close(Port),
+            safe_port_close(Port),
             throw({os_process_error, Err})
     after OsProc#os_proc.timeout ->
-        catch port_close(Port),
+        safe_port_close(Port),
         log(OsProc, "OS Process ~p Timed out :: ~p msec", [Port, OsProc#os_proc.timeout]),
         throw({os_process_error, "OS process timed out."})
     end.
@@ -158,7 +158,7 @@ init([Command]) ->
     {ok, OsProc, IdleLimit}.
 
 terminate(Reason, #os_proc{port = Port} = OsProc) ->
-    catch port_close(Port),
+    safe_port_close(Port),
     log(OsProc, "OS Process ~p Terminated :: ~p", [Port, Reason]),
     ok.
 
@@ -273,3 +273,12 @@ log_level(_) ->
 
 log(#os_proc{log_level = LogLevel}, Fmt, Args) ->
     couch_log:LogLevel(Fmt, Args).
+
+safe_port_close(Port) ->
+    try
+        port_close(Port)
+    catch
+        throw:Term -> Term;
+        exit:Reason -> {'EXIT', Reason};
+        error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+    end.

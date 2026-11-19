@@ -22,8 +22,11 @@ setup() ->
     DbName.
 
 teardown(DbName) ->
-    (catch fabric:delete_db(DbName)),
-    ok.
+    try
+        fabric:delete_db(DbName)
+    catch
+        _:_ -> ok
+    end.
 
 clustered_db_test_() ->
     {

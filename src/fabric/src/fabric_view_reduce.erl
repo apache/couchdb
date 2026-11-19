@@ -115,8 +115,16 @@ go2(DbName, DDocId, VName, Workers, {red, {_, Lang, View}, _} = VInfo, Args, Cal
             {ok, Resp}
     after
         if
-            OsProc == nil -> ok;
-            true -> catch couch_query_servers:ret_os_process(OsProc)
+            OsProc == nil ->
+                ok;
+            true ->
+                try
+                    couch_query_servers:ret_os_process(OsProc)
+                catch
+                    throw:Term -> Term;
+                    exit:Reason -> {'EXIT', Reason};
+                    error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+                end
         end
     end.
 

@@ -657,7 +657,7 @@ with_ddoc_proc(Db, #doc{id = DDocId, revs = {Start, [DiskRev | _]}} = DDoc, Fun)
             Resp
     catch
         Tag:Err:Stack ->
-            catch proc_stop(Proc),
+            safe_proc_stop(Proc),
             erlang:raise(Tag, Err, Stack)
     end.
 
@@ -777,12 +777,16 @@ get_ddoc_process(#doc{} = DDoc, DbKey, DDocKey) ->
     case couch_proc_manager:get_proc(DDoc, DbKey, DDocKey) of
         {ok, Proc, {QueryConfig}} ->
             % process knows the ddoc
-            case (catch proc_prompt(Proc, [<<"reset">>, {QueryConfig}])) of
+            try proc_prompt(Proc, [~"reset", {QueryConfig}]) of
                 true ->
-                    proc_set_timeout(Proc, couch_util:get_value(<<"timeout">>, QueryConfig)),
+                    proc_set_timeout(Proc, couch_util:get_value(~"timeout", QueryConfig)),
                     Proc;
                 _ ->
-                    catch proc_stop(Proc),
+                    safe_proc_stop(Proc),
+                    get_ddoc_process(DDoc, DbKey, DDocKey)
+            catch
+                _:_ ->
+                    safe_proc_stop(Proc),
                     get_ddoc_process(DDoc, DbKey, DDocKey)
             end;
         Error ->
@@ -792,12 +796,16 @@ get_ddoc_process(#doc{} = DDoc, DbKey, DDocKey) ->
 get_os_process(Lang) ->
     case couch_proc_manager:get_proc(Lang) of
         {ok, Proc, {QueryConfig}} ->
-            case (catch proc_prompt(Proc, [<<"reset">>, {QueryConfig}])) of
+            try proc_prompt(Proc, [~"reset", {QueryConfig}]) of
                 true ->
-                    proc_set_timeout(Proc, couch_util:get_value(<<"timeout">>, QueryConfig)),
+                    proc_set_timeout(Proc, couch_util:get_value(~"timeout", QueryConfig)),
                     Proc;
                 _ ->
-                    catch proc_stop(Proc),
+                    safe_proc_stop(Proc),
+                    get_os_process(Lang)
+            catch
+                _:_ ->
+                    safe_proc_stop(Proc),
                     get_os_process(Lang)
             end;
         Error ->
@@ -806,7 +814,7 @@ get_os_process(Lang) ->
 
 ret_os_process(Proc) ->
     true = couch_proc_manager:ret_proc(Proc),
-    catch unlink(Proc#proc.pid),
+    couch_util:safe_unlink(Proc#proc.pid),
     ok.
 
 throw_sum_error(Else) ->
@@ -814,6 +822,15 @@ throw_sum_error(Else) ->
 
 throw_stat_error(Else) ->
     throw({invalid_value, iolist_to_binary(io_lib:format(?STATERROR, [Else]))}).
+
+safe_proc_stop(Proc) ->
+    try
+        proc_stop(Proc)
+    catch
+        throw:Term -> Term;
+        exit:Reason -> {'EXIT', Reason};
+        error:Reason:Stacktrace -> {'EXIT', {Reason, Stacktrace}}
+    end.
 
 -ifdef(TEST).
 

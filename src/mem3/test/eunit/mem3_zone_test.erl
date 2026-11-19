@@ -65,7 +65,7 @@ setup() ->
     test_util:start_couch([rexi]).
 
 teardown(Ctx) ->
-    catch application:stop(mem3),
+    application:stop(mem3),
     os:unsetenv("COUCHDB_ZONE"),
     Filename = config:get("mem3", "nodes_db", "_nodes") ++ ".couch",
     file:delete(filename:join([?BUILDDIR(), "data", Filename])),

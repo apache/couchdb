@@ -724,7 +724,7 @@ check_is_admin(#db{user_ctx = UserCtx} = Db) ->
         true ->
             ok;
         false ->
-            Reason = <<"You are not a db or server admin.">>,
+            Reason = ~"You are not a db or server admin.",
             throw_security_error(UserCtx, Reason)
     end.
 
@@ -958,9 +958,10 @@ group_alike_docs([Doc | Rest], [Bucket | RestBuckets]) ->
     end.
 
 validate_doc_update(#db{} = Db, #doc{id = <<"_design/", _/binary>>} = Doc, _GetDiskDocFun) ->
-    case catch check_is_admin(Db) of
-        ok -> validate_ddoc(Db, Doc);
-        Error -> Error
+    try check_is_admin(Db) of
+        ok -> validate_ddoc(Db, Doc)
+    catch
+        throw:Error -> Error
     end;
 validate_doc_update(#db{validate_doc_funs = undefined} = Db, Doc, Fun) ->
     ValidationFuns = load_validation_funs(Db),
