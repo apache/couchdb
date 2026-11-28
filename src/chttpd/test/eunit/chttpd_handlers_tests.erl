@@ -32,7 +32,7 @@ replicate_endpoint_test_() ->
             ?TDEF_FE(should_reject_missing_target_on_replicate),
             ?TDEF_FE(should_reject_null_target_on_replicate),
             ?TDEF_FE(should_reject_local_names_on_cancel),
-            ?TDEF_FE(require_authenticated_user)
+            ?TDEF_FE(require_admin)
         ]
     }.
 
@@ -109,7 +109,7 @@ should_reject_local_names_on_cancel({_Ctx, Url}) ->
         Res
     ).
 
-require_authenticated_user({_Ctx, Url}) ->
+require_admin({_Ctx, Url}) ->
     SrcDb = ?tempdb(),
     TgtDb = ?tempdb(),
     create_db(Url, SrcDb),
@@ -124,17 +124,18 @@ require_authenticated_user({_Ctx, Url}) ->
     ?assertMatch(
         {401, #{
             <<"error">> := <<"unauthorized">>,
-            <<"reason">> := <<"You are not an authenticated user">>
+            <<"reason">> := <<"You are not a server admin.">>
         }},
         ResNoAuth
     ),
 
-    % Now try as an authenticated user
+    % Now try as an admin
     ResAuth = post(Url ++ "_replicate", [?AUTH], #{
         <<"source">> => endpoint(Url, SrcDb, ?USER, ?PASS),
         <<"target">> => endpoint(Url, TgtDb, ?USER, ?PASS)
     }),
     ?assertMatch({200, #{<<"ok">> := true}}, ResAuth),
+
     delete_db(Url, SrcDb),
     delete_db(Url, TgtDb).
 

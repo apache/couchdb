@@ -24,6 +24,10 @@ defmodule SecurityValidationTest do
     spike: [
       # spike:dog
       authorization: "Basic c3Bpa2U6ZG9n"
+    ],
+    admin: [
+      # adm:pass
+      authorization: "Basic YWRtOnBhc3M="
     ]
   }
 
@@ -273,15 +277,16 @@ defmodule SecurityValidationTest do
     on_exit(fn -> delete_db(db_name_a) end)
     on_exit(fn -> delete_db(db_name_b) end)
 
-    spike = @auth_headers[:spike]
+    set_config({"admins", "adm", "pass"})
+    admin = @auth_headers[:admin]
 
     # save and replicate a documents that will and will not pass our design
     # doc validation function.
     {:ok, _} = create_doc(db_name_a, %{_id: "foo1", value: "a", author: "tom"})
     {:ok, _} = create_doc(db_name_a, %{_id: "foo2", value: "a", author: "spike"})
     {:ok, _} = create_doc(db_name_a, %{_id: "bad1", value: "a"})
-    replicate(db_name_a, db_name_b, headers: spike)
-    replicate(db_name_b, db_name_a, headers: spike)
+    replicate(db_name_a, db_name_b, headers: admin)
+    replicate(db_name_b, db_name_a, headers: admin)
 
     assert Couch.get("/#{db_name_a}/foo1").status_code == 200
     assert Couch.get("/#{db_name_b}/foo1").status_code == 200
@@ -300,21 +305,21 @@ defmodule SecurityValidationTest do
     assert Couch.post(
              "/#{db_name_b}",
              body: %{id: "bad2", value: "a"},
-             headers: spike
+             headers: admin
            ).body["ok"]
 
     # this edit will fail security on replication to dbA (wrong author
     # replicating the change)
     foo1 = Couch.get("/#{db_name_b}/foo1").body
     foo1 = Map.put(foo1, "value", "b")
-    assert Couch.put("/#{db_name_b}/foo1", body: foo1, headers: spike).body["ok"]
+    assert Couch.put("/#{db_name_b}/foo1", body: foo1, headers: admin).body["ok"]
 
     # this is a legal edit
     foo2 = Couch.get("/#{db_name_b}/foo2").body
     foo2 = Map.put(foo2, "value", "b")
-    assert Couch.put("/#{db_name_b}/foo2", body: foo2, headers: spike).body["ok"]
+    assert Couch.put("/#{db_name_b}/foo2", body: foo2, headers: admin).body["ok"]
 
-    result = replicate(db_name_b, db_name_a, [{:userinfo, "spike:dog"}, {:headers, spike}])
+    result = replicate(db_name_b, db_name_a, [{:userinfo, "spike:dog"}, {:headers, admin}])
     assert Enum.at(result["history"], 0)["docs_written"] == 1
     assert Enum.at(result["history"], 0)["doc_write_failures"] == 2
 
