@@ -325,6 +325,15 @@ def String wscleanup() {
   return 'rm -rf ${WORKSPACE}/* ${WORKSPACE}/.[a-zA-Z0-9]*'
 }
 
+// We stop PRs with failFast but then all parallel builds look red and it's hard to
+// tell which one failed. Use this as a flag to tell them apart.
+firstFailure = null
+
+def boolean stoppedByFailFast(platform) {
+  firstFailure = firstFailure ?: platform
+  return env.CHANGE_ID != null && firstFailure != platform
+}
+
 // Credit to https://stackoverflow.com/a/69222555 for this technique.
 // We can use the scripted pipeline syntax to dynamically generate stages,
 // and inject them into a map that we pass to the `parallel` step in a script.
@@ -374,6 +383,7 @@ def generateNativeStage(platform) {
               }
             }
             catch (err) {
+              if (stoppedByFailFast(platform)) { throw err }
               sh 'ls -l ${WORKSPACE}'
               withEnv([
                 'HOME='+pwd(),
@@ -388,7 +398,7 @@ def generateNativeStage(platform) {
               error("Build step failed with error: ${err.getMessage()}")
             }
             finally {
-              junit '**/.eunit/*.xml, **/_build/*/lib/couchdbtest/*.xml, **/src/mango/nosetests.xml, **/test/javascript/junit.xml'
+              junit testResults: '**/.eunit/*.xml, **/_build/*/lib/couchdbtest/*.xml, **/src/mango/nosetests.xml, **/test/javascript/junit.xml', allowEmptyResults: true
               sh 'killall -9 beam.smp || true'
               // deleteDir is OK here because we're not inside of a Docker container!
               deleteDir()
@@ -469,6 +479,7 @@ def generateNativeStage(platform) {
                 }
               }
               catch (err) {
+                if (stoppedByFailFast(platform)) { throw err }
                 powershell( script: "Get-ChildItem ${WORKSPACE}")
                 dir( "${platform}/build" ) {
                   powershell( script: '..\\..\\couchdb-glazier\\bin\\shell.ps1; make -f Makefile.win build-report')
@@ -491,6 +502,7 @@ def generateNativeStage(platform) {
                 archiveArtifacts artifacts: '*.msi', fingerprint: true, onlyIfSuccessful: true
               }
               catch (err) {
+                if (stoppedByFailFast(platform)) { throw err }
                 powershell( script: "Get-ChildItem ${WORKSPACE}")
                 error("Build step failed with error: ${err.getMessage()}")
               }
@@ -545,6 +557,7 @@ def generateContainerStage(platform) {
                   }
                 }
                 catch (err) {
+                  if (stoppedByFailFast(platform)) { throw err }
                   sh 'ls -l ${WORKSPACE}'
                   dir( "${platform}/build" ) {
                     sh 'ls -l'
@@ -553,7 +566,7 @@ def generateContainerStage(platform) {
                   error("Build step failed with error: ${err.getMessage()}")
                 }
                 finally {
-                  junit '**/.eunit/*.xml, **/_build/*/lib/couchdbtest/*.xml, **/src/mango/nosetests.xml, **/test/javascript/junit.xml'
+                  junit testResults: '**/.eunit/*.xml, **/_build/*/lib/couchdbtest/*.xml, **/src/mango/nosetests.xml, **/test/javascript/junit.xml', allowEmptyResults: true
                   sh "${wscleanup()}"
                 }
               }
@@ -576,6 +589,7 @@ def generateContainerStage(platform) {
                   archiveArtifacts artifacts: 'pkgs/**', fingerprint: true, onlyIfSuccessful: true
                 }
                 catch (err) {
+                  if (stoppedByFailFast(platform)) { throw err }
                   sh 'ls -l ${WORKSPACE}'
                   error("Build step failed with error: ${err.getMessage()}")
                 }
