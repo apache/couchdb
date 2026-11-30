@@ -126,6 +126,10 @@ Bugfixes
 * :ghissue:`6222`: Update MochiWeb to ``3.6.1``.
 * :ghissue:`6243`: Update Gun to ``2.8.0`` and Cowlib to ``2.22.0``.
 * :ghissue:`6230`: Update xxHash to ``0.8.4``. Hash values are unchanged.
+* :ghissue:`6246`: Update QuickJS. Values use NaN-boxing, a 64 bit word
+  instead of a 16 byte struct. Includes BigInt, array, parser and iterator
+  helper fixes.
+* :ghissue:`6250`: Update Fauxton to ``1.3.8``.
 
 Tests/CI/Builds
 ---------------
