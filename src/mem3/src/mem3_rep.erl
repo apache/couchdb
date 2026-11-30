@@ -53,6 +53,7 @@
     infos = [],
     localid,
     purgeid,
+    purge_seq = 0,
     history = {[]},
     remaining = 0
 }).
@@ -135,10 +136,12 @@ go(#acc{source = Source, batch_count = BC} = Acc) ->
                     couch_db:close(Db)
                 end,
             case Resp of
-                {ok, P} when P > 0, BC == all ->
-                    go(Acc);
-                {ok, P} when P > 0, BC > 1 ->
-                    go(Acc#acc{batch_count = BC - 1});
+                {ok, P, Targets} when P > 0, BC == all ->
+                    go(Acc#acc{targets = Targets});
+                {ok, P, Targets} when P > 0, BC > 1 ->
+                    go(Acc#acc{targets = Targets, batch_count = BC - 1});
+                {ok, P, _Targets} ->
+                    {ok, P};
                 Else ->
                     Else
             end;
@@ -481,11 +484,27 @@ repl(#acc{db = Db0} = Acc0) ->
                 false ->
                     Acc1
             end,
-        push_changes(Acc3)
+        {ok, Count} = push_changes(Acc3),
+        {ok, Count, keep_purge_seqs(Acc0, Acc3)}
     catch
-        throw:{finished, Count} ->
-            {ok, Count}
+        throw:{finished, Pending, #acc{} = Acc} ->
+            {ok, Pending, keep_purge_seqs(Acc0, Acc)}
     end.
+
+% Return how far each target pushed its purges. When a target is not in the
+% shard map, as when tooling replicates (external rsync for ex) to a copy
+% before adding it to the shard map, its checkpoint is removed as inactive by
+% cleanup_purge_checkpoints/1. That runs before every batch so we make sure to
+% keep the purge sequence in the job context not per batch.
+%
+keep_purge_seqs(#acc{targets = Targets0}, #acc{targets = Targets}) ->
+    maps:map(
+        fun(Key, #tgt{} = T0) ->
+            #tgt{purge_seq = PurgeSeq} = maps:get(Key, Targets),
+            T0#tgt{purge_seq = PurgeSeq}
+        end,
+        Targets0
+    ).
 
 pull_purges_multi(#acc{} = Acc0) ->
     #acc{
@@ -519,7 +538,7 @@ pull_purges_multi(#acc{} = Acc0) ->
                 PurgesToPush = PurgeSeq - OldestPurgeSeq,
                 Changes = couch_db:count_changes_since(Db, UpdateSeq),
                 Pending = Remaining + PurgesToPush + Changes,
-                throw({finished, Pending})
+                throw({finished, Pending, Acc0})
         end
     end).
 
@@ -587,7 +606,7 @@ push_purges_multi(#acc{} = Acc) ->
                 Acc#acc{targets = Targets};
             true ->
                 Changes = couch_db:count_changes_since(Db, UpdateSeq),
-                throw({finished, Remaining + Changes})
+                throw({finished, Remaining + Changes, Acc#acc{targets = Targets}})
         end
     end).
 
@@ -595,14 +614,17 @@ push_purges(Db, BatchSize, SrcShard, Tgt, HashFun) ->
     #tgt{shard = TgtShard, purgeid = RemotePurgeId} = Tgt,
     LocalPurgeId = remote_id_to_local(RemotePurgeId),
     #shard{node = TgtNode, range = TgtRange, name = TgtDbName} = TgtShard,
-    StartSeq =
+    CheckpointSeq =
         case couch_db:open_doc(Db, LocalPurgeId, []) of
             {ok, #doc{body = {Props}}} ->
-                couch_util:get_value(<<"purge_seq">>, Props);
+                couch_util:get_value(~"purge_seq", Props);
             {not_found, _} ->
                 Oldest = couch_db:get_oldest_purge_seq(Db),
                 max(0, Oldest - 1)
         end,
+    % The checkpoint may be cleaned since the prev batch of this job, see
+    % keep_purge_seqs/2. Then continue from where that batch stopped.
+    StartSeq = max(CheckpointSeq, Tgt#tgt.purge_seq),
     BelongsFun = fun(Id) when is_binary(Id) ->
         case TgtRange of
             [B, E] when is_integer(B), is_integer(E) ->
@@ -642,7 +664,8 @@ push_purges(Db, BatchSize, SrcShard, Tgt, HashFun) ->
             Doc = #doc{id = LocalPurgeId, body = Body},
             {ok, _} = couch_db:update_doc(Db, Doc, [])
     end,
-    Tgt#tgt{remaining = max(0, couch_db:get_purge_seq(Db) - ThroughSeq)}.
+    Remaining = max(0, couch_db:get_purge_seq(Db) - ThroughSeq),
+    Tgt#tgt{remaining = Remaining, purge_seq = ThroughSeq}.
 
 calculate_start_seq_multi(#acc{} = Acc) ->
     #acc{db = Db, targets = Targets0, filter = Filter} = Acc,
@@ -707,7 +730,7 @@ push_changes(#acc{} = Acc0) ->
     UpdateSeq = couch_db:get_update_seq(Db0),
     if
         Seq < UpdateSeq -> ok;
-        true -> throw({finished, 0})
+        true -> throw({finished, 0, Acc0})
     end,
 
     with_src_db(Acc0, fun(Db) ->

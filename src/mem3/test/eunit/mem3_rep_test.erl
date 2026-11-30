@@ -75,7 +75,8 @@ mem3_reshard_db_test_() ->
                     ?TDEF_FE(replicate_to_and_from_local, ?TIMEOUT),
                     ?TDEF_FE(replicate_with_purges, ?TIMEOUT),
                     ?TDEF_FE(clean_purge_checkpoints, ?TIMEOUT),
-                    ?TDEF_FE(pull_purges_checkpoints, ?TIMEOUT)
+                    ?TDEF_FE(pull_purges_checkpoints, ?TIMEOUT),
+                    ?TDEF_FE(replicate_purges_unmapped, ?TIMEOUT)
                 ]
             }
         }
@@ -343,6 +344,37 @@ pull_purges_checkpoints(#{allsrc := AllSrc, alltgt := AllTgt}) ->
         end,
         TgtNames
     ).
+
+replicate_purges_unmapped(#{allsrc := AllSrc, alltgt := AllTgt}) ->
+    % We're pretending to replicate to unmapped targets here (manual
+    % rebalancing case)
+    add_test_docs(AllSrc, #{docs => 10}),
+
+    [Src] = lists:sort(mem3:local_shards(AllSrc)),
+    [Tgt1, Tgt2] = lists:sort(mem3:local_shards(AllTgt)),
+    #shard{range = R1} = Tgt1,
+    #shard{range = R2} = Tgt2,
+    TMap = #{R1 => Tgt1, R2 => Tgt2},
+    Opts1 = [{batch_size, 1000}, {batch_count, all}],
+    ?assertMatch({ok, 0}, mem3_rep:go(Src, TMap, Opts1)),
+    ?assertEqual(10, map_size(get_all_docs(AllTgt))),
+
+    % Need more purge info than fit in a batch. Their checkpoint will be
+    % cleaned as inactive but we still continue where we left off.
+    add_test_docs(AllSrc, #{purge => [0, 9]}),
+    meck:new(mem3_rpc, [passthrough]),
+    Opts2 = [{batch_size, 2}, {batch_count, all}],
+    Res = with_proc(fun() -> mem3_rep:go(Src, TMap, Opts2) end, undefined, 10000),
+    ?assertEqual({ok, 0}, Res),
+    ?assertEqual(#{}, get_all_docs(AllTgt)),
+
+    % Each purge info was pushed once
+    Pushed = lists:append([
+        Infos
+     || {_, {mem3_rpc, purge_docs, [_, _, Infos, _]}, _} <- meck:history(mem3_rpc)
+    ]),
+    ?assertEqual(10, length(Pushed)),
+    ?assertEqual(10, length(lists:usort(Pushed))).
 
 replicate_to_and_from_local(#{localdb := LocalDb, allsrc := ClusteredDb}) ->
     % We'll just tests that we can pull purges from the target
