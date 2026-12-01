@@ -119,8 +119,14 @@ handle_cast({push, Job}, State) ->
         true ->
             {noreply, add_to_queue(State, Job)};
         false ->
-            Pid = start_push_replication(Job),
-            {noreply, State#state{active = [Job#job{pid = Pid} | L], count = C + 1}}
+            case should_push(Job) of
+                true ->
+                    Pid = start_push_replication(Job),
+                    {noreply, State#state{active = [Job#job{pid = Pid} | L], count = C + 1}};
+                false ->
+                    reply_ok(Job),
+                    {noreply, State}
+            end
     end;
 handle_cast({remove_node, Node}, #state{waiting = W0} = State) ->
     {Alive, Dead} = lists:partition(fun(#job{node = N}) -> N =/= Node end, to_list(W0)),
@@ -201,40 +207,62 @@ maybe_resubmit(State, #job{name = DbName, node = Node} = Job) ->
     end.
 
 handle_replication_exit(State, Pid) ->
-    #state{active = Active, limit = Limit, dict = D, waiting = Waiting} = State,
+    #state{active = Active} = State,
     Active1 = lists:keydelete(Pid, #job.pid, Active),
-    case is_empty(Waiting) of
-        true ->
-            {noreply, State#state{active = Active1, count = length(Active1)}};
-        _ ->
-            Count = length(Active1),
-            NewState =
-                if
-                    Count < Limit ->
-                        case next_replication(Active1, Waiting, queue:new()) of
-                            % all waiting replications are also active
-                            nil ->
-                                State#state{active = Active1, count = Count};
-                            {#job{name = DbName, node = Node} = Job, StillWaiting} ->
-                                NewPid = start_push_replication(Job),
-                                State#state{
-                                    active = [Job#job{pid = NewPid} | Active1],
-                                    count = Count + 1,
-                                    dict = dict:erase({DbName, Node}, D),
-                                    waiting = StillWaiting
-                                }
-                        end;
-                    true ->
-                        State#state{active = Active1, count = Count}
-                end,
-            {noreply, NewState}
+    State1 = State#state{active = Active1, count = length(Active1)},
+    {noreply, start_waiting(State1)}.
+
+% Maybe start some jobs if there are free slots. However if by that time the
+% local copy or target copy is not in the shard map any longer don't run it
+start_waiting(#state{count = Count, limit = Limit} = State) when Count >= Limit ->
+    State;
+start_waiting(#state{active = Active, waiting = Waiting, dict = D} = State) ->
+    case next_replication(Active, Waiting, queue:new()) of
+        % all waiting replications are also active
+        nil ->
+            State;
+        {#job{name = DbName, node = Node} = Job, StillWaiting} ->
+            State1 = State#state{
+                dict = dict:erase({DbName, Node}, D),
+                waiting = StillWaiting
+            },
+            case should_push(Job) of
+                true ->
+                    Pid = start_push_replication(Job),
+                    start_waiting(State1#state{
+                        active = [Job#job{pid = Pid} | Active],
+                        count = State1#state.count + 1
+                    });
+                false ->
+                    reply_ok(Job),
+                    start_waiting(State1)
+            end
     end.
 
-start_push_replication(#job{name = Name, node = Node, pid = From}) ->
-    if
-        From =/= nil -> gen_server:reply(From, ok);
-        true -> ok
-    end,
+% Start only if both a local copy and target copy are in the shard map. A
+% target which is not mapped any more was moved away/removed and we shouldn't
+% re-create it. Note: node-local dbs (_dbs, _nodes, _users) are replicated in
+% a ring so are always pushed.
+should_push(#job{name = <<"shards/", _/binary>> = Name, node = Node}) ->
+    try mem3_shards:for_shard_range(Name) of
+        Shards ->
+            HasLocal = mem3_util:is_mapped_here(Name, Shards),
+            HasTarget = lists:any(fun(#shard{node = T}) -> T =:= Node end, Shards),
+            HasLocal andalso HasTarget
+    catch
+        error:database_does_not_exist ->
+            false
+    end;
+should_push(#job{}) ->
+    true.
+
+reply_ok(#job{pid = From}) when From =/= nil ->
+    gen_server:reply(From, ok);
+reply_ok(#job{}) ->
+    ok.
+
+start_push_replication(#job{name = Name, node = Node} = Job) ->
+    reply_ok(Job),
     spawn_link(fun() ->
         BatchSize = config:get_integer("mem3", "sync_batch_size", ?DEFAULT_BATCH_SIZE),
         BatchCount = config:get_integer("mem3", "sync_batch_count", ?DEFAULT_BATCH_COUNT),
@@ -442,6 +470,56 @@ find_next_node_test() ->
     % node x is not in mem3:nodes() and node and y is not live
     ?assertEqual(a, find_next_node(n, [a, n, x], [a, n, y])),
     ?assertEqual(a, find_previous_node(n, [a, n, x], [a, n, y])).
+
+-define(TEST_SHARD, ~"shards/00000000-ffffffff/db.1234").
+
+should_push_test_() ->
+    {
+        foreach,
+        fun() ->
+            meck:new(mem3_shards, [passthrough]),
+            meck:new(couch_log, [passthrough]),
+            meck:expect(couch_log, debug, 2, ok)
+        end,
+        fun(_) -> meck:unload() end,
+        [
+            ?TDEF_FE(t_should_push_mapped),
+            ?TDEF_FE(t_should_push_unmapped_local),
+            ?TDEF_FE(t_should_push_unmapped_target),
+            ?TDEF_FE(t_should_push_missing_db),
+            ?TDEF_FE(t_should_push_local_db)
+        ]
+    }.
+
+t_should_push_mapped(_) ->
+    % In the shard map, so we push it
+    Shards = [test_shard(config:node_name()), test_shard(n2)],
+    meck:expect(mem3_shards, for_shard_range, 1, Shards),
+    ?assert(should_push(#job{name = ?TEST_SHARD, node = n2})).
+
+t_should_push_unmapped_local(_) ->
+    % Local copy not in the shard map (a split target which is still being built)
+    % So we don't push it
+    meck:expect(mem3_shards, for_shard_range, 1, [test_shard(n2), test_shard(n3)]),
+    ?assertNot(should_push(#job{name = ?TEST_SHARD, node = n2})).
+
+t_should_push_unmapped_target(_) ->
+    % Target copy is not in the shard map any more (moved away or removed). Don't push.
+    Shards = [test_shard(config:node_name()), test_shard(n3)],
+    meck:expect(mem3_shards, for_shard_range, 1, Shards),
+    ?assertNot(should_push(#job{name = ?TEST_SHARD, node = n2})).
+
+t_should_push_missing_db(_) ->
+    % Db is gone, shouldn't push it.
+    meck:expect(mem3_shards, for_shard_range, fun(_) -> error(database_does_not_exist) end),
+    ?assertNot(should_push(#job{name = ?TEST_SHARD, node = n2})).
+
+t_should_push_local_db(_) ->
+    ?assert(should_push(#job{name = ~"_dbs", node = n2})),
+    ?assertEqual(0, meck:num_calls(mem3_shards, for_shard_range, '_')).
+
+test_shard(Node) ->
+    #shard{name = ?TEST_SHARD, node = Node, range = [0, ?RING_END]}.
 
 is_job_current_test_() ->
     {
