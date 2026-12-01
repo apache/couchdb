@@ -192,18 +192,25 @@ maybe_push_shards(St) ->
     end.
 
 push_shard(ShardName) ->
+    push_shard(ShardName, nodes()).
+
+push_shard(ShardName, Live) ->
     try mem3_shards:for_shard_range(ShardName) of
         Shards ->
-            Live = nodes(),
-            lists:foreach(
-                fun(#shard{node = N}) ->
-                    case lists:member(N, Live) of
-                        true -> mem3_sync:push(ShardName, N);
-                        false -> ok
-                    end
-                end,
-                Shards
-            )
+            case mem3_util:is_mapped_here(ShardName, Shards) of
+                true ->
+                    lists:foreach(
+                        fun(#shard{node = N}) ->
+                            case lists:member(N, Live) of
+                                true -> mem3_sync:push(ShardName, N);
+                                false -> ok
+                            end
+                        end,
+                        Shards
+                    );
+                false ->
+                    ok
+            end
     catch
         error:database_does_not_exist ->
             ok
@@ -320,6 +327,46 @@ should_terminate(Pid) ->
         ?assert(is_process_alive(whereis(config_event))),
         ok
     end).
+
+-define(TEST_SHARD, ~"shards/00000000-ffffffff/db.1234").
+
+push_shard_test_() ->
+    {
+        foreach,
+        fun() ->
+            meck:new(mem3_shards, [passthrough]),
+            meck:new(mem3_sync, [passthrough]),
+            meck:expect(mem3_sync, push, 2, ok)
+        end,
+        fun(_) -> meck:unload() end,
+        [
+            ?TDEF_FE(t_push_mapped_shard),
+            ?TDEF_FE(t_skip_unmapped_shard),
+            ?TDEF_FE(t_skip_missing_db)
+        ]
+    }.
+
+t_push_mapped_shard(_) ->
+    Shards = [test_shard(config:node_name()), test_shard(n2), test_shard(n3)],
+    meck:expect(mem3_shards, for_shard_range, 1, Shards),
+    push_shard(?TEST_SHARD, [n2]),
+    ?assertEqual(1, meck:num_calls(mem3_sync, push, [?TEST_SHARD, n2])),
+    % n3 is not connected
+    ?assertEqual(0, meck:num_calls(mem3_sync, push, [?TEST_SHARD, n3])).
+
+t_skip_unmapped_shard(_) ->
+    % Not in shard map. Don't push
+    meck:expect(mem3_shards, for_shard_range, 1, [test_shard(n2), test_shard(n3)]),
+    push_shard(?TEST_SHARD, [n2, n3]),
+    ?assertEqual(0, meck:num_calls(mem3_sync, push, '_')).
+
+t_skip_missing_db(_) ->
+    meck:expect(mem3_shards, for_shard_range, fun(_) -> error(database_does_not_exist) end),
+    ?assertEqual(ok, push_shard(?TEST_SHARD, [n2])),
+    ?assertEqual(0, meck:num_calls(mem3_sync, push, '_')).
+
+test_shard(Node) ->
+    #shard{name = ?TEST_SHARD, node = Node, range = [0, ?RING_END]}.
 
 get_state(Pid) ->
     Ref = make_ref(),
