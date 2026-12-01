@@ -14,6 +14,7 @@
 
 -include_lib("couch/include/couch_eunit.hrl").
 -include_lib("couch/include/couch_db.hrl").
+-include_lib("mem3/include/mem3.hrl").
 
 main_test_() ->
     {
@@ -62,19 +63,23 @@ setup_all() ->
 
 teardown_all(Ctx) ->
     config:delete("couchdb", "database_dir", false),
-    test_util:stop_couch(Ctx).
+    test_util:stop_couch(Ctx),
+    meck:unload().
 
 setup_no_db_or_config() ->
+    meck:new(mem3, [passthrough]),
     ?tempdb().
 
 setup_shard() ->
+    meck:new(mem3, [passthrough]),
     ?tempshard().
 
 teardown_noop(_DbName) ->
-    ok.
+    meck:unload().
 
 teardown_db(DbName) ->
-    ok = couch_server:delete(DbName, []).
+    meck:unload(),
+    couch_server:delete(DbName, []).
 
 t_no_db(DbName) ->
     ?assertEqual({not_found, no_db_file}, couch_db:open_int(DbName, [?ADMIN_CTX])).
@@ -82,18 +87,18 @@ t_no_db(DbName) ->
 t_no_config_non_shard_db_create_succeeds(DbName) ->
     ?assertEqual({not_found, no_db_file}, couch_db:open_int(DbName, [?ADMIN_CTX])),
     ?assertEqual(DbName, mem3:dbname(DbName)),
-    ?assertMatch({ok, _}, mem3_util:get_or_create_db(DbName, [?ADMIN_CTX])).
+    ?assertMatch({ok, _}, get_or_create(DbName)).
 
 t_no_config_db_create_fails_for_shard(DbName) ->
     ?assertEqual({not_found, no_db_file}, couch_db:open_int(DbName, [?ADMIN_CTX])),
     ?assertException(
-        throw, {error, missing_target}, mem3_util:get_or_create_db(DbName, [?ADMIN_CTX])
+        throw, {error, missing_target}, get_or_create(DbName)
     ).
 
 t_no_config_db_create_fails_for_shard_rpc(DbName) ->
     ?assertEqual({not_found, no_db_file}, couch_db:open_int(DbName, [?ADMIN_CTX])),
     ?assertException(
-        throw, {error, missing_target}, mem3_util:get_or_create_db(DbName, [?ADMIN_CTX])
+        throw, {error, missing_target}, get_or_create(DbName)
     ),
     MFA = {fabric_rpc, get_db_info, [DbName]},
     Ref = rexi:cast(node(), self(), MFA),
@@ -119,7 +124,12 @@ t_db_create_with_config(DbName) ->
     couch_util:with_db(mem3_sync:shards_db(), fun(Db) ->
         ?assertMatch({ok, _}, couch_db:open_doc(Db, MDbName, [ejson_body])),
         ?assertEqual({not_found, no_db_file}, couch_db:open_int(DbName, [?ADMIN_CTX])),
-        Resp = mem3_util:get_or_create_db(DbName, [?ADMIN_CTX]),
+        %% At first shard is not placed on the node based on the shard map
+        ?assertEqual({not_found, no_db_file}, get_or_create(DbName)),
+        %% Now it is
+        Mapped = [#shard{name = DbName, node = config:node_name()}],
+        meck:expect(mem3, shards, 1, Mapped),
+        Resp = get_or_create(DbName),
         ?assertMatch({ok, _}, Resp),
         {ok, LDb} = Resp,
 
@@ -174,3 +184,6 @@ test_db_doc() ->
                 {hash, [couch_partition, hash, []]}
             ]}}
     ]}.
+
+get_or_create(DbName) ->
+    mem3_util:get_or_create_db(DbName, [?ADMIN_CTX]).

@@ -27,6 +27,7 @@
     open_db_doc/1
 ]).
 -export([get_or_create_db/2, get_or_create_db_int/2]).
+-export([is_mapped_here/2]).
 -export([is_deleted/1, rotate_list/2]).
 -export([get_shard_opts/1]).
 -export([
@@ -564,14 +565,23 @@ add_db_config_options(DbName, Options) ->
     merge_opts(DbOpts, Options).
 
 get_or_create_db(DbName, Options) ->
-    case couch_db:open(DbName, Options) of
+    get_or_create_db(DbName, Options, fun couch_db:open/2).
+
+get_or_create_db_int(DbName, Options) ->
+    get_or_create_db(DbName, Options, fun couch_db:open_int/2).
+
+get_or_create_db(DbName, Options, OpenFun) ->
+    case OpenFun(DbName, Options) of
         {ok, _} = OkDb ->
             OkDb;
         {not_found, no_db_file} ->
             try
-                Options1 = [{create_if_missing, true} | Options],
-                Options2 = add_db_config_options(DbName, Options1),
-                couch_db:open(DbName, Options2)
+                case should_create(DbName) of
+                    true ->
+                        create_db(DbName, Options, OpenFun);
+                    false ->
+                        {not_found, no_db_file}
+                end
             catch
                 error:database_does_not_exist ->
                     throw({error, missing_target})
@@ -580,22 +590,44 @@ get_or_create_db(DbName, Options) ->
             Else
     end.
 
-get_or_create_db_int(DbName, Options) ->
-    case couch_db:open_int(DbName, Options) of
-        {ok, _} = OkDb ->
-            OkDb;
-        {not_found, no_db_file} ->
-            try
-                Options1 = [{create_if_missing, true} | Options],
-                Options2 = add_db_config_options(DbName, Options1),
-                couch_db:open_int(DbName, Options2)
-            catch
-                error:database_does_not_exist ->
-                    throw({error, missing_target})
-            end;
+create_db(DbName, Options, OpenFun) ->
+    Options1 = [{create_if_missing, true} | Options],
+    Options2 = add_db_config_options(DbName, Options1),
+    case OpenFun(DbName, Options2) of
+        file_exists ->
+            % Possible race between our open and create. Common actually with
+            % mem3_rep to a new target (security sync and checkpoint load will
+            % race to create it)
+            OpenFun(DbName, Options);
         Else ->
             Else
     end.
+
+% Create shard file if the shard map says so. Otherwise mem3_rep
+% or any other rpc call aimed at some copy which was moved away would bring it
+% back as an orphan file. If someone does want that they should create that
+% file explicitly (like shard splitting does or an rsync call if using external
+% tools). Note: node-local dbs (_dbs, _nodes, _users) are never in a shard map
+% so are always created.
+%
+should_create(<<"shards/", _/binary>> = ShardName) ->
+    is_mapped_here(ShardName);
+should_create(_DbName) ->
+    true.
+
+% Note: raises database_does_not_exist if the database is gone
+is_mapped_here(ShardName) ->
+    is_mapped_here(ShardName, mem3:shards(mem3:dbname(ShardName))).
+
+% Check if this node has a copy of the shard in the given list of shards
+is_mapped_here(ShardName, Shards) ->
+    Node = config:node_name(),
+    lists:any(
+        fun(#shard{name = Name, node = N}) ->
+            Name =:= ShardName andalso N =:= Node
+        end,
+        Shards
+    ).
 
 %% merge two proplists, atom options only valid in Old
 merge_opts(New, Old) ->
