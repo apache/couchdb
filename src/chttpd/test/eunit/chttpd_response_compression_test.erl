@@ -47,10 +47,12 @@ compression_test_() ->
                 [
                     ?TDEF_FE(t_no_compression_by_default),
                     ?TDEF_FE(t_gzip_when_enabled_and_accepted),
+                    ?TDEF_FE(t_gzip_with_level),
                     ?TDEF_FE(t_no_gzip_below_min_size),
                     ?TDEF_FE(t_no_gzip_when_enabled_but_not_accepted),
                     ?TDEF_FE(t_gzip_chunked_via_node_local),
-                    ?TDEF_FE(t_gzip_eventsource_changes)
+                    ?TDEF_FE(t_gzip_eventsource_changes),
+                    ?TDEF_FE(t_no_double_compression_when_content_encoding_present)
                 ]
             }
         }
@@ -63,7 +65,7 @@ t_no_compression_by_default(Url) ->
     ?assertNotEqual(~"gzip", ContentEncoding).
 
 t_gzip_when_enabled_and_accepted(Url) ->
-    ok = config:set("chttpd", "response_compression", "true", false),
+    ok = config:set("chttpd", "response_compression", "gzip", false),
     ok = config:set("chttpd", "compress_min_size", "1", false),
     {ok, Code, Headers, Body} = req_get_raw(Url, [?CONTENT_JSON, ?AUTH, ?ACCEPT_GZIP]),
     ?assertEqual(200, Code),
@@ -73,8 +75,18 @@ t_gzip_when_enabled_and_accepted(Url) ->
     Decompressed = zlib:gunzip(Body),
     ?assert(byte_size(Decompressed) > 0).
 
+t_gzip_with_level(Url) ->
+    ok = config:set("chttpd", "response_compression", "gzip_9", false),
+    ok = config:set("chttpd", "compress_min_size", "1", false),
+    {ok, Code, Headers, Body} = req_get_raw(Url, [?CONTENT_JSON, ?AUTH, ?ACCEPT_GZIP]),
+    ?assertEqual(200, Code),
+    ContentEncoding = proplists:get_value(~"content-encoding", Headers, ~"identity"),
+    ?assertEqual(~"gzip", ContentEncoding),
+    Decompressed = zlib:gunzip(Body),
+    ?assert(byte_size(Decompressed) > 0).
+
 t_no_gzip_below_min_size(Url) ->
-    ok = config:set("chttpd", "response_compression", "true", false),
+    ok = config:set("chttpd", "response_compression", "gzip", false),
     ok = config:set("chttpd", "compress_min_size", "1048576", false),
     {ok, Code, Headers, _Body} = req_get(Url, [?CONTENT_JSON, ?AUTH, ?ACCEPT_GZIP]),
     ?assertEqual(200, Code),
@@ -82,14 +94,14 @@ t_no_gzip_below_min_size(Url) ->
     ?assertNotEqual(~"gzip", ContentEncoding).
 
 t_no_gzip_when_enabled_but_not_accepted(Url) ->
-    ok = config:set("chttpd", "response_compression", "true", false),
+    ok = config:set("chttpd", "response_compression", "gzip", false),
     {ok, Code, Headers, _Body} = req_get(Url, [?CONTENT_JSON, ?AUTH]),
     ?assertEqual(200, Code),
     ContentEncoding = proplists:get_value(~"content-encoding", Headers, ~"identity"),
     ?assertNotEqual(~"gzip", ContentEncoding).
 
 t_gzip_chunked_via_node_local(Url) ->
-    ok = config:set("chttpd", "response_compression", "true", false),
+    ok = config:set("chttpd", "response_compression", "gzip", false),
     ShardsDb = ?b2l(mem3_sync:shards_db()),
     NodeUrl = Url ++ "_node/_local/" ++ ShardsDb ++ "/_all_docs",
     {ok, Code, Headers, Body} = req_get_raw(NodeUrl, [?AUTH, ?ACCEPT_GZIP]),
@@ -100,7 +112,7 @@ t_gzip_chunked_via_node_local(Url) ->
     ?assert(is_list(Rows)).
 
 t_gzip_eventsource_changes(Url) ->
-    ok = config:set("chttpd", "response_compression", "true", false),
+    ok = config:set("chttpd", "response_compression", "gzip", false),
     DbUrl = Url ++ ?b2l(?tempdb()),
     {ok, 201, _, _} = test_request:put(DbUrl, [?CONTENT_JSON, ?AUTH], "{}"),
     try
@@ -109,6 +121,29 @@ t_gzip_eventsource_changes(Url) ->
         ?assertEqual(200, Code),
         ?assertEqual(~"gzip", proplists:get_value(~"content-encoding", Headers)),
         ?assertEqual(~"\n\n", zlib:gunzip(Body))
+    after
+        test_request:delete(DbUrl, [?AUTH])
+    end.
+
+t_no_double_compression_when_content_encoding_present(Url) ->
+    ok = config:set("chttpd", "response_compression", "gzip", false),
+    ok = config:set("chttpd", "compress_min_size", "1", false),
+    DbUrl = Url ++ ?b2l(?tempdb()),
+    {ok, 201, _, _} = test_request:put(DbUrl, [?CONTENT_JSON, ?AUTH], "{}"),
+    try
+        PlainText = <<"The quick brown fox jumps over the lazy dog repeated text for compression">>,
+        Gzipped = zlib:gzip(PlainText),
+        AttUrl = DbUrl ++ "/doc1/att.txt",
+        {ok, 201, _, _} = test_request:put(
+            AttUrl,
+            [{"Content-Type", "text/plain"}, {"Content-Encoding", "gzip"}, ?AUTH],
+            Gzipped
+        ),
+        {ok, Code, Headers, Body} = req_get_raw(AttUrl, [?AUTH, ?ACCEPT_GZIP]),
+        ?assertEqual(200, Code),
+        ?assertEqual(~"gzip", proplists:get_value(~"content-encoding", Headers)),
+        % Body should be decompressed in a single pass to the original plaintext
+        ?assertEqual(PlainText, zlib:gunzip(Body))
     after
         test_request:delete(DbUrl, [?AUTH])
     end.
