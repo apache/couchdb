@@ -878,8 +878,8 @@ http_1_0_keep_alive(Req, Headers) ->
 start_chunked_response(#httpd{mochi_req = MochiReq} = Req, Code, Headers0) ->
     Headers1 = add_headers(Req, Headers0),
     {ChunkedBody, Headers2} =
-        case should_compress(Req) of
-            true -> {{chunked, {gzip, default}}, [{"Vary", "Accept-Encoding"} | Headers1]};
+        case should_compress(Req) andalso not has_content_encoding(Headers1) of
+            true -> {{chunked, compression_mode()}, [{"Vary", "Accept-Encoding"} | Headers1]};
             false -> {chunked, Headers1}
         end,
     Resp = handle_response(Req, Code, Headers2, ChunkedBody, respond),
@@ -1448,10 +1448,10 @@ http_respond_(#httpd{mochi_req = MochiReq}, 413, Headers, Args, Type) ->
 http_respond_(#httpd{mochi_req = MochiReq} = Req, Code, Headers, Args, respond) when
     is_binary(Args) orelse is_list(Args)
 ->
-    case should_compress(Req, Args) of
+    case should_compress(Req, Args) andalso not has_content_encoding(Headers) of
         true ->
             Headers2 = [{"Vary", "Accept-Encoding"} | Headers],
-            MochiReq:respond({Code, Headers2, {compressed, {gzip, default}, Args}});
+            MochiReq:respond({Code, Headers2, {compressed, compression_mode(), Args}});
         false ->
             MochiReq:respond({Code, Headers, Args})
     end;
@@ -1467,15 +1467,25 @@ compressible_size(Size) ->
     Size >= chttpd_util:get_chttpd_config_integer("compress_min_size", 1024).
 
 should_compress(#httpd{mochi_req = MochiReq}) ->
-    case chttpd_util:get_chttpd_config_boolean("response_compression", false) of
-        false ->
+    case compression_mode() of
+        none ->
             false;
-        true ->
+        {gzip, _Level} ->
             case MochiReq:accepted_encodings(["gzip", "identity"]) of
                 bad_accept_encoding_value -> false;
                 Encs -> lists:member("gzip", Encs)
             end
     end.
+
+compression_mode() ->
+    case chttpd_util:get_chttpd_config("response_compression", "none") of
+        "gzip" -> {gzip, default};
+        "gzip_" ++ [N] when N >= $1, N =< $9 -> {gzip, N - $0};
+        _ -> none
+    end.
+
+has_content_encoding(Headers) ->
+    mochiweb_headers:get_value("Content-Encoding", mochiweb_headers:make(Headers)) =/= undefined.
 
 peer(#httpd{} = Req) ->
     peer(Req#httpd.mochi_req);

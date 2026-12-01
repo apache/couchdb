@@ -305,14 +305,16 @@ HTTP Server Options
 
         .. versionadded:: 3.6
 
-        When set to ``true``, CouchDB will compress HTTP responses with gzip
-        when the client sends an ``Accept-Encoding: gzip`` request header.
+        Compression method for HTTP responses when the client sends an
+        ``Accept-Encoding: gzip`` request header. Supported values:
+        ``none`` (disabled), ``gzip`` (default level), or ``gzip_1`` to
+        ``gzip_9`` (where 1 is lowest/fastest compression and 9 is highest/slowest).
         Both one-shot and chunked responses (e.g. ``_changes``, streaming
         views) are compressed. Compressed responses include a
         ``Vary: Accept-Encoding`` header. ::
 
             [chttpd]
-            response_compression = false
+            response_compression = none
 
     .. config:option:: compress_min_size :: Minimum response size for compression
 
