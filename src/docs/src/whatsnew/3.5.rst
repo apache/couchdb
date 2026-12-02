@@ -29,6 +29,7 @@ Features
 --------
 
 * :ghissue:`6190`: The ``_replicate`` endpoint accept only full URLs.
+* :ghissue:`6249`: ``POST /_replicate`` requires admin credentials
 * :ghissue:`6227`: As part of the deprecation of the ``_rewrite`` handler,
   rewrites are now disabled by default. They can be re-enabled by setting
   ``[chttpd] enable_rewrites = true``.
@@ -95,6 +96,11 @@ Bugfixes
   and deleted document counts are correct. Existing documents are repaired
   during compaction.
 * :ghissue:`6210`: Fix stuck ``mem3`` purge checkpoints.
+* :ghissue:`6253`: Fix the internal replicator pushing purges to targets which
+  are not in the shard map.
+* :ghissue:`6255`: Create shard files and internal replication jos for copies
+  in the shard map. Tooling which replicates into a copy not in the shard map
+  has to create it first.
 * :ghissue:`6205`: Reset the request body read time after handling each
   request on a keep-alive connection.
 * :ghissue:`6241`: Reduce spurious ``noproc`` errors logged when database
@@ -103,6 +109,7 @@ Bugfixes
   locations. Requests using ``_design%2F{name}`` paths are handled directly
   instead of being redirected.
 * :ghissue:`6212`: Tell caches not to store ``_session`` responses.
+* :ghissue:`6254`: Don't pass ``Proxy-Authorization`` header to ddoc functions.
 * :ghissue:`6220`: Tighten replicator options and term decoding.
 * :ghissue:`6223`: Limit the ``couchjs`` line length to the
   JS string length limit. Longer lines are an explicit error.
