@@ -295,36 +295,12 @@ upgrade_epochs(#db_header{} = Header) ->
             [{_OtherNode, _S} | _] = Epochs1 ->
                 % This node is taking over ownership of this db
                 % and marking the update sequence where it happened.
+                %
+                % Old owner stays in even if it made no updates, but we may
+                % have handed out some change sequences with it so it stays in
                 [{Node, Header#db_header.update_seq} | Epochs1]
         end,
-    % Its possible for a node to open a db and claim
-    % ownership but never make a write to the db. This
-    % removes nodes that claimed ownership but never
-    % changed the database.
-    DedupedEpochs = remove_dup_epochs(NewEpochs),
-    Header#db_header{epochs = DedupedEpochs}.
-
-% This is slightly relying on the udpate_seq's being sorted
-% in epochs due to how we only ever push things onto the
-% front. Although if we ever had a case where the update_seq
-% is not monotonically increasing I don't know that we'd
-% want to remove dupes (by calling a sort on the input to this
-% function). So for now we don't sort but are relying on the
-% idea that epochs is always sorted.
-remove_dup_epochs([_] = Epochs) ->
-    Epochs;
-remove_dup_epochs([{N1, S}, {_N2, S}]) ->
-    % Seqs match, keep the most recent owner
-    [{N1, S}];
-remove_dup_epochs([_, _] = Epochs) ->
-    % Seqs don't match.
-    Epochs;
-remove_dup_epochs([{N1, S}, {_N2, S} | Rest]) ->
-    % Seqs match, keep the most recent owner
-    remove_dup_epochs([{N1, S} | Rest]);
-remove_dup_epochs([{N1, S1}, {N2, S2} | Rest]) ->
-    % Seqs don't match, recurse to check others
-    [{N1, S1} | remove_dup_epochs([{N2, S2} | Rest])].
+    Header#db_header{epochs = NewEpochs}.
 
 upgrade_compacted_seq(#db_header{} = Header) ->
     case Header#db_header.compacted_seq of
@@ -466,6 +442,20 @@ upgrade_epochs_test() ->
     % Headers with epochs stay the same after upgrades
     NewNewHeader = upgrade(NowOwnedHeader),
     ?assertEqual(OwnedEpochs, epochs(NewNewHeader)),
+
+    % Owner that didn't make updates stays in with the same update seq as owner
+    % which took over.
+    NoUpdatesHeader = set(NewHeader, [
+        {update_seq, 20},
+        {epochs, [{'othernode@otherhost', 20}, {'someothernode@someotherhost', 0}]}
+    ]),
+    NoUpdatesEpochs = [
+        {node(), 20},
+        {'othernode@otherhost', 20},
+        {'someothernode@someotherhost', 0}
+    ],
+    ?assertEqual(NoUpdatesEpochs, epochs(upgrade(NoUpdatesHeader))),
+    ?assertEqual(NoUpdatesEpochs, epochs(upgrade(upgrade(NoUpdatesHeader)))),
 
     % During compaction new header sequence will be 0 after new header init,
     % while the epoch sequence copied from the old shard file might be >0
