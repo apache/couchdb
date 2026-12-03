@@ -878,8 +878,8 @@ http_1_0_keep_alive(Req, Headers) ->
 start_chunked_response(#httpd{mochi_req = MochiReq} = Req, Code, Headers0) ->
     Headers1 = add_headers(Req, Headers0),
     {ChunkedBody, Headers2} =
-        case should_compress(Req) andalso not has_content_encoding(Headers1) of
-            true -> {{chunked, compression_mode()}, [{"Vary", "Accept-Encoding"} | Headers1]};
+        case should_compress(Req, Headers1) of
+            {true, Codec} -> {{chunked, Codec}, [{"Vary", "Accept-Encoding"} | Headers1]};
             false -> {chunked, Headers1}
         end,
     Resp = handle_response(Req, Code, Headers2, ChunkedBody, respond),
@@ -1448,33 +1448,44 @@ http_respond_(#httpd{mochi_req = MochiReq}, 413, Headers, Args, Type) ->
 http_respond_(#httpd{mochi_req = MochiReq} = Req, Code, Headers, Args, respond) when
     is_binary(Args) orelse is_list(Args)
 ->
-    case should_compress(Req, Args) andalso not has_content_encoding(Headers) of
-        true ->
+    case should_compress(Req, Headers, Args) of
+        {true, Codec} ->
             Headers2 = [{"Vary", "Accept-Encoding"} | Headers],
-            MochiReq:respond({Code, Headers2, {compressed, compression_mode(), Args}});
+            MochiReq:respond({Code, Headers2, {compressed, Codec, Args}});
         false ->
             MochiReq:respond({Code, Headers, Args})
     end;
 http_respond_(#httpd{mochi_req = MochiReq}, Code, Headers, Args, Type) ->
     MochiReq:Type({Code, Headers, Args}).
 
-should_compress(Req, Body) ->
-    should_compress(Req) andalso compressible_size(iolist_size(Body)).
+should_compress(Req, Headers, Body) ->
+    compressible_size(iolist_size(Body)) andalso should_compress(Req, Headers).
+
+should_compress(Req, Headers) ->
+    case has_content_encoding(Headers) of
+        true ->
+            false;
+        false ->
+            case compression_mode() of
+                none ->
+                    false;
+                {gzip, _Level} = Codec ->
+                    case accepted_gzip(Req) of
+                        true -> {true, Codec};
+                        false -> false
+                    end
+            end
+    end.
 
 compressible_size(0) ->
     false;
 compressible_size(Size) ->
     Size >= chttpd_util:get_chttpd_config_integer("compress_min_size", 1024).
 
-should_compress(#httpd{mochi_req = MochiReq}) ->
-    case compression_mode() of
-        none ->
-            false;
-        {gzip, _Level} ->
-            case MochiReq:accepted_encodings(["gzip", "identity"]) of
-                bad_accept_encoding_value -> false;
-                Encs -> lists:member("gzip", Encs)
-            end
+accepted_gzip(#httpd{mochi_req = MochiReq}) ->
+    case MochiReq:accepted_encodings(["gzip", "identity"]) of
+        bad_accept_encoding_value -> false;
+        Encs -> lists:member("gzip", Encs)
     end.
 
 compression_mode() ->
