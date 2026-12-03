@@ -585,15 +585,19 @@ validate_all_docs_args_int(Db, Args0) ->
     DbPartitioned = couch_db:is_partitioned(Db),
     Partition = get_extra(Args, partition),
 
-    case {DbPartitioned, Partition} of
-        {false, <<_/binary>>} ->
-            mrverror(<<"`partition` parameter is not supported on this db">>);
-        {_, <<_/binary>>} ->
-            Args1 = apply_limit(true, Args),
-            apply_all_docs_partition(Args1, Partition);
-        _ ->
-            apply_limit(false, Args)
-    end.
+    Args2 =
+        case {DbPartitioned, Partition} of
+            {false, <<_/binary>>} ->
+                mrverror(<<"`partition` parameter is not supported on this db">>);
+            {_, <<_/binary>>} ->
+                Args1 = apply_limit(true, Args),
+                apply_all_docs_partition(Args1, Partition);
+            _ ->
+                apply_limit(false, Args)
+        end,
+
+    check_range(Args2, fun couch_ejson_compare:less_json_ids/2),
+    Args2.
 
 validate_args(#mrargs{} = Args) ->
     case get_extra(Args, validated, false) of
