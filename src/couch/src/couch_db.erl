@@ -1812,12 +1812,8 @@ calculate_start_seq(Db, _Node, {replace, OriginalNode, Uuid, Seq}) ->
     end.
 
 validate_epochs(Epochs) ->
-    %% Assert uniqueness.
-    case length(Epochs) == length(lists:ukeysort(2, Epochs)) of
-        true -> ok;
-        false -> error(duplicate_epoch)
-    end,
-    %% Assert order.
+    %% Assert order. Epochs can have the same seq though (old owner made no
+    %% updates at that seq then we took over).
     case Epochs == lists:sort(fun({_, A}, {_, B}) -> B =< A end, Epochs) of
         true -> ok;
         false -> error({epoch_order, Epochs})
@@ -2429,7 +2425,9 @@ is_owner_test() ->
     ?assert(is_owner(bar, 100, [{baz, 200}, {bar, 100}, {foo, 1}])),
     ?assertNot(is_owner(bar, 99, [{baz, 200}, {bar, 100}, {foo, 1}])),
     ?assertNot(is_owner(baz, 199, [{baz, 200}, {bar, 100}, {foo, 1}])),
-    ?assertError(duplicate_epoch, validate_epochs([{foo, 1}, {bar, 1}])),
+    ?assert(is_owner(baz, 100, [{baz, 100}, {bar, 100}, {foo, 1}])),
+    ?assertNot(is_owner(bar, 100, [{baz, 100}, {bar, 100}, {foo, 1}])),
+    ?assertEqual(ok, validate_epochs([{baz, 100}, {bar, 100}, {foo, 1}])),
     ?assertError(
         {epoch_order, [{foo, 100}, {bar, 200}]},
         validate_epochs([{foo, 100}, {bar, 200}])
