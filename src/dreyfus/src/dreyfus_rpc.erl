@@ -24,6 +24,10 @@
 % private callback
 -export([call/5, info_int/3]).
 
+-ifdef(TEST).
+-export([try_index_call/5]).
+-endif.
+
 search(DbName, DDoc, IndexName, QueryArgs) ->
     MFA = {?MODULE, call, [search, DbName, DDoc, IndexName, QueryArgs]},
     dreyfus_util:time([rpc, search], MFA).
@@ -47,18 +51,49 @@ call(Fun, DbName, DDoc, IndexName, QueryArgs0) ->
     {_LastSeq, MinSeq} = calculate_seqs(Db, Stale),
     case dreyfus_index:design_doc_to_index(DbName, DDoc, IndexName) of
         {ok, Index} ->
-            try
-                rexi:reply(index_call(Fun, DbName, Index, QueryArgs, MinSeq))
-            catch
-                exit:{noproc, _} ->
+            case try_index_call(Fun, DbName, Index, QueryArgs, MinSeq) of
+                retry ->
                     timer:sleep(?RETRY_DELAY),
                     %% try one more time to handle the case when Clouseau's LRU
                     %% closed the index in the middle of our call
-                    rexi:reply(index_call(Fun, DbName, Index, QueryArgs, MinSeq))
+                    rexi:reply(index_call(Fun, DbName, Index, QueryArgs, MinSeq));
+                Reply ->
+                    rexi:reply(Reply)
             end;
         Error ->
             rexi:reply(Error)
     end.
+
+% Returns `retry` if the index was closed under us. The call goes through
+% ioq, which reports a dead Clouseau index as a returned {'EXIT', Reason}
+% value rather than an exit, so the value and the exit forms both have to be
+% checked. A dreyfus_index that stops while we wait on it (it stops when its
+% Clouseau index closes) shows up as {error, Reason} or as a `normal` exit.
+try_index_call(Fun, DbName, Index, QueryArgs, MinSeq) ->
+    try index_call(Fun, DbName, Index, QueryArgs, MinSeq) of
+        {'EXIT', Reason} = Reply ->
+            retry_if_closed(Reason, Reply);
+        {error, Reason} = Reply ->
+            retry_if_closed(Reason, Reply);
+        Reply ->
+            Reply
+    catch
+        exit:{noproc, _} ->
+            retry;
+        exit:{normal, {gen_server, call, _}} ->
+            retry
+    end.
+
+retry_if_closed(Reason, Reply) ->
+    case index_closed(Reason) of
+        true -> retry;
+        false -> Reply
+    end.
+
+index_closed(noproc) -> true;
+index_closed({noproc, _}) -> true;
+index_closed(lru) -> true;
+index_closed(_) -> false.
 
 index_call(Fun, DbName, Index, QueryArgs, MinSeq) ->
     case dreyfus_index_manager:get_index(DbName, Index) of
