@@ -26,7 +26,9 @@ main_test_() ->
     }.
 
 setup() ->
-    test_util:start_couch([fabric]).
+    Ctx = test_util:start_couch([fabric]),
+    meck:new(couch_db_engine, [passthrough]),
+    Ctx.
 
 teardown(Ctx) ->
     meck:unload(),
@@ -68,6 +70,15 @@ t_shard_moves_avoid_sequence_rewinds(_) ->
     {ok, _, _, PendingNoRewind} = Result2,
     ?assertEqual(0, PendingNoRewind),
 
+    % Pretend that the shard was not updated while it was on SrcNode, so
+    % SrcNode took over at the same sequence as the current node did after
+    % it. We should not have rewinds then either.
+    mock_epochs([{node(), DocCnt}, {SrcNode, DocCnt}, {'othernode@otherhost', 1}]),
+    Result3 = changes(DbName, #changes_args{limit = 1, since = Seq2}),
+    ?assertMatch({ok, _, _, _}, Result3),
+    {ok, _, _, PendingNoUpdates} = Result3,
+    ?assertEqual(0, PendingNoUpdates),
+
     ok = fabric:delete_db(DbName, []).
 
 changes_callback(start, Acc) ->
@@ -104,5 +115,4 @@ seq_encode(Unpacked) ->
 
 mock_epochs(Epochs) ->
     % Since we made up a node name we'll have to mock epoch checking
-    meck:new(couch_db_engine, [passthrough]),
     meck:expect(couch_db_engine, get_epochs, fun(_) -> Epochs end).
