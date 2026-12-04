@@ -1784,14 +1784,11 @@ calculate_start_seq(Db, Node, {Seq, Uuid, EpochNode}) ->
                     calculate_start_seq(Db, Node, {replace, EpochNode, Uuid, Seq})
             end;
         false ->
-            couch_log:warning(
-                "~p calculate_start_seq uuid prefix mismatch "
-                "db: ~p, seq: ~p, uuid: ~p, epoch_node: ~p",
-                [?MODULE, Db#db.name, Seq, Uuid, EpochNode]
-            ),
-            %% The file was rebuilt, most likely in a different
-            %% order, so rewind.
-            0
+            %% If uuid doesn't match, this came from another file (or this copy
+            %% before a rebuild). If we ever replicated to that old file the
+            %% checkpoint can help us rewind to something greater than 0
+            %% perhaps. (See fabric_rpc:calculate_start_seq/3)
+            {replace, EpochNode, Uuid, Seq}
     end;
 calculate_start_seq(Db, _Node, {replace, OriginalNode, Uuid, Seq}) ->
     case is_prefix(Uuid, couch_db:get_uuid(Db)) of
@@ -2367,8 +2364,8 @@ teardown_start_seq(_) ->
 t_calculate_start_seq_uuid_mismatch() ->
     ?_test(begin
         Db = test_util:fake_db([]),
-        Seq = calculate_start_seq(Db, node2, {15, <<"baz">>}),
-        ?assertEqual(0, Seq)
+        Seq = calculate_start_seq(Db, node2, {15, ~"baz"}),
+        ?assertEqual({replace, node2, ~"baz", 15}, Seq)
     end).
 
 t_calculate_start_seq_is_owner() ->
