@@ -81,13 +81,17 @@ cast(Pid, Message) ->
 do_init(Module, Arg, Options) ->
     ok = maybe_name_process(Options),
     ok = register_listeners(Options),
-    case (catch Module:init(Arg)) of
+    try Module:init(Arg) of
         {ok, State} ->
             ?MODULE:loop(#st{module = Module, state = State}, infinity);
         {ok, State, Timeout} when is_integer(Timeout), Timeout >= 0 ->
             ?MODULE:loop(#st{module = Module, state = State}, Timeout);
         Else ->
             exit(Else)
+    catch
+        throw:Term -> exit(Term);
+        exit:Reason -> exit({'EXIT', Reason});
+        error:Reason:Stacktrace -> exit({'EXIT', {Reason, Stacktrace}})
     end.
 
 loop(St, Timeout) ->
@@ -125,7 +129,7 @@ register_listeners(Options) ->
     ok.
 
 do_event(#st{module = Module, state = State} = St, DbName, Event) ->
-    case (catch Module:handle_event(DbName, Event, State)) of
+    try Module:handle_event(DbName, Event, State) of
         {ok, NewState} ->
             ?MODULE:loop(St#st{state = NewState}, infinity);
         {ok, NewState, Timeout} when is_integer(Timeout), Timeout >= 0 ->
@@ -134,10 +138,14 @@ do_event(#st{module = Module, state = State} = St, DbName, Event) ->
             do_terminate(Reason, St#st{state = NewState});
         Else ->
             error(Else)
+    catch
+        throw:Term -> error(Term);
+        exit:Reason -> error({'EXIT', Reason});
+        error:Reason:Stacktrace -> error({'EXIT', {Reason, Stacktrace}})
     end.
 
 do_cast(#st{module = Module, state = State} = St, Message) ->
-    case (catch Module:handle_cast(Message, State)) of
+    try Module:handle_cast(Message, State) of
         {ok, NewState} ->
             ?MODULE:loop(St#st{state = NewState}, infinity);
         {ok, NewState, Timeout} when is_integer(Timeout), Timeout >= 0 ->
@@ -146,10 +154,14 @@ do_cast(#st{module = Module, state = State} = St, Message) ->
             do_terminate(Reason, St#st{state = NewState});
         Else ->
             error(Else)
+    catch
+        throw:Term -> error(Term);
+        exit:Reason -> error({'EXIT', Reason});
+        error:Reason:Stacktrace -> error({'EXIT', {Reason, Stacktrace}})
     end.
 
 do_info(#st{module = Module, state = State} = St, Message) ->
-    case (catch Module:handle_info(Message, State)) of
+    try Module:handle_info(Message, State) of
         {ok, NewState} ->
             ?MODULE:loop(St#st{state = NewState}, infinity);
         {ok, NewState, Timeout} when is_integer(Timeout), Timeout >= 0 ->
@@ -158,14 +170,26 @@ do_info(#st{module = Module, state = State} = St, Message) ->
             do_terminate(Reason, St#st{state = NewState});
         Else ->
             error(Else)
+    catch
+        throw:Term -> error(Term);
+        exit:Reason -> error({'EXIT', Reason});
+        error:Reason:Stacktrace -> error({'EXIT', {Reason, Stacktrace}})
     end.
 
 do_terminate(Reason, #st{module = Module, state = State}) ->
     % Order matters. We want to make sure Module:terminate/1
     % is called even if couch_event:unregister/1 hangs
     % indefinitely.
-    catch Module:terminate(Reason, State),
-    catch couch_event:unregister(self()),
+    try
+        Module:terminate(Reason, State)
+    catch
+        _:_ -> ok
+    end,
+    try
+        couch_event:unregister(self())
+    catch
+        _:_ -> ok
+    end,
     Status =
         case Reason of
             normal -> normal;

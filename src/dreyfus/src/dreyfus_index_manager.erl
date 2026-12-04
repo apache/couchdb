@@ -131,15 +131,21 @@ handle_db_event(_DbName, _Event, _St) ->
     {ok, nil}.
 
 new_index(DbName, #index{sig = Sig} = Index) ->
-    case (catch dreyfus_index:start_link(DbName, Index)) of
+    try dreyfus_index:start_link(DbName, Index) of
         {ok, NewPid} ->
             Msg = {open_ok, DbName, Sig, NewPid},
             ok = gen_server:call(?MODULE, Msg, infinity),
             unlink(NewPid);
         Error ->
-            Msg = {open_error, DbName, Sig, Error},
-            ok = gen_server:call(?MODULE, Msg, infinity)
+            send_open_error(DbName, Sig, Error)
+    catch
+        T:R:S ->
+            send_open_error(DbName, Sig, {T, {R, S}})
     end.
+
+send_open_error(DbName, Sig, Error) ->
+    Msg = {open_error, DbName, Sig, Error},
+    ok = gen_server:call(?MODULE, Msg, infinity).
 
 add_to_ets(Pid, DbName, Sig) ->
     true = ets:insert(?BY_PID, {Pid, {DbName, Sig}}),

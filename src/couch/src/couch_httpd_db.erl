@@ -227,10 +227,10 @@ handle_design_req(
 ) ->
     case couch_db:is_system_db(Db) of
         true ->
-            case (catch couch_db:check_is_admin(Db)) of
-                ok ->
-                    ok;
-                _ ->
+            try
+                couch_db:check_is_admin(Db)
+            catch
+                _:_ ->
                     throw(
                         {forbidden,
                             <<"Only admins can access design document",
@@ -307,7 +307,7 @@ do_db_req(#httpd{user_ctx = UserCtx, path_parts = [DbName | _]} = Req, Fun) ->
             try
                 Fun(Req, Db)
             after
-                catch couch_db:close(Db)
+                couch_util:safe_couch_db_close(Db)
             end;
         Error ->
             throw(Error)
@@ -855,9 +855,11 @@ update_doc(Req, Db, DocId, #doc{deleted = Deleted} = Doc, Headers, UpdateType) -
         "ok" ->
             % async batching
             spawn(fun() ->
-                case catch (couch_db:update_doc(Db, Doc, Options, UpdateType)) of
+                try couch_db:update_doc(Db, Doc, Options, UpdateType) of
                     {ok, _} -> ok;
                     Error -> couch_log:info("Batch doc error (~s): ~p", [DocId, Error])
+                catch
+                    T:R:S -> couch_log:info("Batch doc error (~s): ~p", [DocId, {T, {R, S}}])
                 end
             end),
             send_json(

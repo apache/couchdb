@@ -86,14 +86,14 @@ setup_config_notifier(Subscription) ->
     {Apps, Pid}.
 
 teardown({Apps, Pid}) when is_pid(Pid) ->
-    catch exit(Pid, kill),
+    couch_util:safe_exit(Pid, kill),
     teardown(Apps);
 teardown(Apps) when is_list(Apps) ->
     meck:unload(),
     test_util:stop_applications(Apps).
 
 teardown(_, {Apps, Pid}) when is_pid(Pid) ->
-    catch exit(Pid, kill),
+    couch_util:safe_exit(Pid, kill),
     teardown(Apps);
 teardown(_, Apps) ->
     teardown(Apps).
@@ -1115,7 +1115,7 @@ stop_sync(Pid, Timeout) when is_pid(Pid) ->
     MRef = monitor(process, Pid),
     try
         begin
-            catch unlink(Pid),
+            couch_util:safe_unlink(Pid),
             exit(Pid, kill),
             receive
                 {'DOWN', MRef, _, _, _} ->

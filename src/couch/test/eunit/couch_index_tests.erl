@@ -246,8 +246,7 @@ tracer_new() ->
 
 tracer_delete() ->
     dbg:stop(),
-    (catch ets:delete(?MODULE)),
-    ok.
+    ets:delete(?MODULE).
 
 tracer_record(Pid) ->
     {ok, _} = dbg:tp(erlang, put, x),

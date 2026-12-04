@@ -148,7 +148,7 @@ with_shards_db(Fun) ->
             try
                 Fun(Db)
             after
-                catch couch_db:close(Db)
+                couch_util:safe_couch_db_close(Db)
             end;
         Else ->
             throw(Else)

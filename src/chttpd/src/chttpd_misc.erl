@@ -198,13 +198,15 @@ handle_dbs_info_req(#httpd{method = 'POST', path_parts = [<<"_dbs_info">>]} = Re
     send_chunk(Resp, "["),
     lists:foldl(
         fun(DbName, AccSeparator) ->
-            case catch fabric:get_db_info(DbName) of
+            try fabric:get_db_info(DbName) of
                 {ok, Result} ->
                     Json = ?JSON_ENCODE({[{key, DbName}, {info, {Result}}]}),
                     send_chunk(Resp, AccSeparator ++ Json);
                 _ ->
-                    Json = ?JSON_ENCODE({[{key, DbName}, {error, not_found}]}),
-                    send_chunk(Resp, AccSeparator ++ Json)
+                    send_chunk_db_not_found(DbName, Resp, AccSeparator)
+            catch
+                _:_ ->
+                    send_chunk_db_not_found(DbName, Resp, AccSeparator)
             end,
             % AccSeparator now has a comma
             ","
@@ -220,6 +222,10 @@ handle_dbs_info_req(#httpd{method = Method, path_parts = [<<"_dbs_info">> | _]} 
     chttpd:send_error(Req, not_found);
 handle_dbs_info_req(Req) ->
     send_method_not_allowed(Req, "GET,HEAD,POST").
+
+send_chunk_db_not_found(DbName, Resp, AccSeparator) ->
+    Json = ?JSON_ENCODE({[{key, DbName}, {error, not_found}]}),
+    send_chunk(Resp, AccSeparator ++ Json).
 
 handle_task_status_req(#httpd{method = 'GET'} = Req) ->
     ok = chttpd:verify_is_server_admin(Req),

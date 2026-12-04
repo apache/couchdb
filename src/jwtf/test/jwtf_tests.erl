@@ -239,7 +239,7 @@ hs256_test() ->
     >>,
     KS = fun(<<"HS256">>, <<"123456">>) -> <<"secret">> end,
     Checks = [{iss, <<"https://foo.com">>}, iat, exp, typ, alg, kid],
-    ?assertMatch({ok, _}, catch jwtf:decode(EncodedToken, Checks, KS)).
+    ?assertMatch({ok, _}, jwtf:decode(EncodedToken, Checks, KS)).
 
 %% pip install PyJWT
 %% > import jwt
@@ -253,7 +253,7 @@ hs384_test() ->
     KS = fun(<<"HS384">>, _) -> <<"secret">> end,
     ?assertMatch(
         {ok, {[{<<"foo">>, <<"bar">>}]}},
-        catch jwtf:decode(EncodedToken, [], KS)
+        jwtf:decode(EncodedToken, [], KS)
     ).
 
 %% pip install PyJWT
@@ -268,7 +268,7 @@ hs512_test() ->
     KS = fun(<<"HS512">>, _) -> <<"secret">> end,
     ?assertMatch(
         {ok, {[{<<"foo">>, <<"bar">>}]}},
-        catch jwtf:decode(EncodedToken, [], KS)
+        jwtf:decode(EncodedToken, [], KS)
     ).
 
 %% jwt.io generated

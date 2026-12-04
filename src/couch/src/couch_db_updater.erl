@@ -205,7 +205,14 @@ handle_info(
                 true ->
                     ok
             end,
-            [catch (ClientPid ! {done, self()}) || ClientPid <- Clients],
+            [
+                try
+                    ClientPid ! {done, self()}
+                catch
+                    _:_ -> ok
+                end
+             || ClientPid <- Clients
+            ],
             Db3 =
                 case length(UpdatedDDocIds) > 0 of
                     true ->
@@ -228,7 +235,14 @@ handle_info(
             {noreply, Db3}
     catch
         throw:retry ->
-            [catch (ClientPid ! {retry, self()}) || ClientPid <- Clients],
+            [
+                try
+                    ClientPid ! {retry, self()}
+                catch
+                    _:_ -> ok
+                end
+             || ClientPid <- Clients
+            ],
             {noreply, Db}
     end;
 handle_info({'EXIT', _Pid, normal}, Db) ->
@@ -461,7 +475,11 @@ upgrade_sizes(S) when is_integer(S) ->
 
 send_result(Client, Doc, NewResult) ->
     % used to send a result to the client
-    catch (Client ! {result, self(), {doc_tag(Doc), NewResult}}).
+    try
+        Client ! {result, self(), {doc_tag(Doc), NewResult}}
+    catch
+        _:_ -> ok
+    end.
 
 doc_tag(#doc{meta = Meta}) ->
     case lists:keyfind(ref, 1, Meta) of

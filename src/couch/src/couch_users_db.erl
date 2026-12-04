@@ -48,16 +48,26 @@
 before_doc_update(Doc, Db, UpdateType) ->
     #user_ctx{name = Name} = couch_db:get_user_ctx(Db),
     DocName = get_doc_name(Doc),
-    case (catch couch_db:check_is_admin(Db)) of
+    try couch_db:check_is_admin(Db) of
         ok ->
             save_doc(Doc);
-        _ when UpdateType =:= ?REPLICATED_CHANGES ->
-            throw({forbidden, ~"Only admins may replicate user documents."});
-        _ when Name =:= DocName orelse Name =:= null ->
-            save_doc(Doc);
         _ ->
-            throw(not_found)
+            save_doc_or_throw_error(Doc, UpdateType, Name, DocName)
+    catch
+        _:_ ->
+            save_doc_or_throw_error(Doc, UpdateType, Name, DocName)
     end.
+
+save_doc_or_throw_error(_Doc, UpdateType, _Name, _DocName) when
+    UpdateType =:= ?REPLICATED_CHANGES
+->
+    throw({forbidden, ~"Only admins may replicate user documents."});
+save_doc_or_throw_error(Doc, _UpdateType, Name, DocName) when
+    Name =:= DocName orelse Name =:= null
+->
+    save_doc(Doc);
+save_doc_or_throw_error(_Doc, _UpdateType, _Name, _DocName) ->
+    throw(not_found).
 
 % If newDoc.password == null || newDoc.password == undefined:
 %   ->
@@ -232,30 +242,37 @@ check_password(Password, RegExp, ErrorMsg) ->
 % Else
 %   -> return doc
 after_doc_read(#doc{id = <<?DESIGN_DOC_PREFIX, _/binary>>} = Doc, Db) ->
-    case (catch couch_db:check_is_admin(Db)) of
+    try couch_db:check_is_admin(Db) of
         ok ->
             Doc;
         _ ->
-            throw(
-                {forbidden, <<"Only administrators can view design docs in the users database.">>}
-            )
+            throw({forbidden, ~"Only administrators can view design docs in the users database."})
+    catch
+        _:_ ->
+            throw({forbidden, ~"Only administrators can view design docs in the users database."})
     end;
 after_doc_read(Doc, Db) ->
     #user_ctx{name = Name} = couch_db:get_user_ctx(Db),
     DocName = get_doc_name(Doc),
-    case (catch couch_db:check_is_admin(Db)) of
+    try couch_db:check_is_admin(Db) of
         ok ->
             Doc;
-        _ when Name =:= DocName ->
-            Doc;
         _ ->
-            Doc1 = strip_non_public_fields(Doc),
-            case Doc1 of
-                #doc{body = {[]}} ->
-                    throw(not_found);
-                _ ->
-                    Doc1
-            end
+            redacted_doc_or_not_found(Doc, Name, DocName)
+    catch
+        _:_ ->
+            redacted_doc_or_not_found(Doc, Name, DocName)
+    end.
+
+redacted_doc_or_not_found(Doc, Name, DocName) when Name =:= DocName ->
+    Doc;
+redacted_doc_or_not_found(Doc, _Name, _DocName) ->
+    Doc1 = strip_non_public_fields(Doc),
+    case Doc1 of
+        #doc{body = {[]}} ->
+            throw(not_found);
+        _ ->
+            Doc1
     end.
 
 get_doc_name(#doc{id = <<"org.couchdb.user:", Name/binary>>}) ->

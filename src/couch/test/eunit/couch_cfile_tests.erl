@@ -52,7 +52,7 @@ setup() ->
     ?tempfile().
 
 teardown(Path) ->
-    catch file:delete(Path).
+    file:delete(Path).
 
 open_raw(Path) ->
     % Use the options couch_file is using
