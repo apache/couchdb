@@ -98,9 +98,10 @@ Bugfixes
 * :ghissue:`6210`: Fix stuck ``mem3`` purge checkpoints.
 * :ghissue:`6253`: Fix the internal replicator pushing purges to targets which
   are not in the shard map.
-* :ghissue:`6255`: Create shard files and internal replication jos for copies
+* :ghissue:`6255`: Create shard files and internal replication jobs for copies
   in the shard map. Tooling which replicates into a copy not in the shard map
   has to create it first.
+* :ghissue:`6258`, :ghissue:`6262`: Less ``_changes`` rewinds after shard moves.
 * :ghissue:`6205`: Reset the request body read time after handling each
   request on a keep-alive connection.
 * :ghissue:`6241`: Reduce spurious ``noproc`` errors logged when database
@@ -120,6 +121,7 @@ Bugfixes
   values.
 * :ghissue:`6225`: Search: stop the indexer and return the error to waiting
   clients when an index update fails.
+* :ghissue:`6261`: Search: retry when Clouseau closes the index during a call.
 * :ghissue:`6185`, :ghissue:`6194`, :ghissue:`6197`: Nouveau: fix index
   cleanup after dbs are deleted.
 * :ghissue:`6235`: Nouveau: with ``update=true`` only block a search until
@@ -136,7 +138,8 @@ Bugfixes
 * :ghissue:`6246`: Update QuickJS. Values use NaN-boxing, a 64 bit word
   instead of a 16 byte struct. Includes BigInt, array, parser and iterator
   helper fixes.
-* :ghissue:`6250`: Update Fauxton to ``1.3.8``.
+* :ghissue:`6250`, :ghissue:`6260`: Update Fauxton to ``1.3.9``. Verify
+  Install no longer runs a replication.
 
 Tests/CI/Builds
 ---------------
