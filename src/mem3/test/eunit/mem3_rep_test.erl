@@ -76,7 +76,8 @@ mem3_reshard_db_test_() ->
                     ?TDEF_FE(replicate_with_purges, ?TIMEOUT),
                     ?TDEF_FE(clean_purge_checkpoints, ?TIMEOUT),
                     ?TDEF_FE(pull_purges_checkpoints, ?TIMEOUT),
-                    ?TDEF_FE(replicate_purges_unmapped, ?TIMEOUT)
+                    ?TDEF_FE(replicate_purges_unmapped, ?TIMEOUT),
+                    ?TDEF_FE(checkpoint_after_move, ?TIMEOUT)
                 ]
             }
         }
@@ -396,6 +397,65 @@ replicate_to_and_from_local(#{localdb := LocalDb, allsrc := ClusteredDb}) ->
     SDocs = get_all_docs(ClusteredDb),
     ?assertEqual(1, map_size(SDocs)),
     ?assertMatch(#{<<"00005">> := #{}}, SDocs).
+
+checkpoint_after_move(#{localdb := LocalDb, allsrc := ClusteredDb}) ->
+    add_test_docs(ClusteredDb, #{docs => 5}),
+    [#shard{name = SrcName}] = mem3:local_shards(ClusteredDb),
+    Src = #shard{name = SrcName, node = node()},
+    Tgt = #shard{name = LocalDb, node = node()},
+    ?assertMatch({ok, 0}, mem3_rep:go(Src, Tgt, [{batch_count, all}])),
+    TgtUuid = uuid(LocalDb),
+    Id = mem3_rep:make_local_id(uuid(SrcName), TgtUuid),
+    {SrcSeq, TgtSeq} = {update_seq(SrcName), update_seq(LocalDb)},
+    Find = fun(TgtNode) ->
+        couch_util:with_db(SrcName, fun(Db) ->
+            mem3_rep:find_source_seq(Db, TgtNode, TgtUuid, TgtSeq)
+        end)
+    end,
+    ?assertEqual(SrcSeq, Find(node())),
+
+    % Target file came here from another node. The checkpoint the source has
+    % for it is for _that_ node
+    set_checkpoint_target(SrcName, Id, ~"n@h", [[~"n@h", 0]]),
+    meck:new(couch_db, [passthrough]),
+    meck:expect(couch_db, get_epochs, fun(Db) ->
+        case couch_db:name(Db) of
+            LocalDb -> [{node(), TgtSeq}, {'n@h', 0}];
+            _ -> meck:passthrough([Db])
+        end
+    end),
+    ?assertEqual(0, Find(node())),
+
+    % Nothing to replicate but a checkpoint is written once on it
+    ?assertMatch({ok, 0}, mem3_rep:go(Src, Tgt, [])),
+    ?assertEqual(SrcSeq, Find(node())),
+    ?assertEqual(SrcSeq, Find('n@h')),
+    Doc1 = checkpoint(SrcName, Id),
+    ?assertMatch({ok, 0}, mem3_rep:go(Src, Tgt, [])),
+    ?assertEqual(Doc1, checkpoint(SrcName, Id)).
+
+% Fake a checkpoint as if it were for a target on another node
+set_checkpoint_target(DbName, Id, Node, Epochs) ->
+    couch_util:with_db(DbName, fun(Db) ->
+        {ok, #doc{body = {Props}}} = couch_db:open_doc(Db, Id, [ejson_body]),
+        {History} = couch_util:get_value(~"history", Props),
+        History1 = [
+            {N, [{lists:keystore(~"target_node", 1, E, {~"target_node", Node})} || {E} <- Es]}
+         || {N, Es} <- History
+        ],
+        Props1 = lists:keystore(~"history", 1, Props, {~"history", {History1}}),
+        Props2 = lists:keystore(~"target_epochs", 1, Props1, {~"target_epochs", Epochs}),
+        {ok, _} = couch_db:update_doc(Db, #doc{id = Id, body = {Props2}}, [])
+    end).
+
+checkpoint(DbName, Id) ->
+    couch_util:with_db(DbName, fun(Db) ->
+        {ok, #doc{body = Body}} = couch_db:open_doc(Db, Id, [ejson_body]),
+        Body
+    end).
+
+update_seq(DbName) ->
+    couch_util:with_db(DbName, fun couch_db:get_update_seq/1).
 
 get_partition_info(DbName, Partition) ->
     with_proc(fun() ->

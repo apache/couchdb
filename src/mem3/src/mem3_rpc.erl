@@ -142,6 +142,7 @@ save_checkpoint_rpc(DbName, Id, SourceSeq, NewEntry0, History0) ->
                 {[
                     {<<"seq">>, SourceSeq},
                     {<<"target_uuid">>, couch_db:get_uuid(Db)},
+                    {~"target_epochs", target_epochs(Db)},
                     {<<"history">>, add_checkpoint(NewEntry, History0)}
                 ]},
             Doc = #doc{id = Id, body = Body},
@@ -161,6 +162,13 @@ save_checkpoint_rpc(DbName, Id, SourceSeq, NewEntry0, History0) ->
         Error ->
             rexi:reply(Error)
     end.
+
+% Nodes and sequences this file was on. With those a source can tell which of
+% its checkpoints are valid for a file that was copied from one node to another
+% (see mem3_rep:find_source_seq/4). We're returning these as [[Node,Seq], ...]
+% since they are going to be written to a checkpoint file as ejson.
+target_epochs(Db) ->
+    [[atom_to_binary(N), Seq] || {N, Seq} <- couch_db:get_epochs(Db)].
 
 find_common_seq_rpc(DbName, SourceUUID, SourceEpochs) ->
     erlang:put(io_priority, {internal_repl, DbName}),
