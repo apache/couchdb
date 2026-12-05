@@ -385,7 +385,8 @@ find_source_seq(SrcDb, TgtNode, TgtUUIDPrefix, TgtSeq) ->
     case find_repl_doc(SrcDb, TgtUUIDPrefix) of
         {ok, TgtUUID, Doc} ->
             SrcNode = atom_to_binary(config:node_name(), utf8),
-            find_source_seq_int(SrcDbName, Doc, SrcNode, TgtNode, TgtUUID, TgtSeq);
+            SrcEpochs = epochs(SrcDb),
+            find_source_seq_int(SrcDbName, Doc, SrcNode, TgtNode, TgtUUID, TgtSeq, SrcEpochs);
         {not_found, _} ->
             couch_log:warning(
                 "~p find_source_seq repl doc not_found "
@@ -395,7 +396,8 @@ find_source_seq(SrcDb, TgtNode, TgtUUIDPrefix, TgtSeq) ->
             0
     end.
 
-find_source_seq_int(SrcDbName, #doc{body = {Props}}, SrcNode0, TgtNode0, TgtUUID, TgtSeq) ->
+find_source_seq_int(SrcDbName, #doc{} = Doc, SrcNode0, TgtNode0, TgtUUID, TgtSeq, SrcEpochs) ->
+    #doc{body = {Props}} = Doc,
     SrcNode =
         case is_atom(SrcNode0) of
             true -> atom_to_binary(SrcNode0, utf8);
@@ -409,12 +411,22 @@ find_source_seq_int(SrcDbName, #doc{body = {Props}}, SrcNode0, TgtNode0, TgtUUID
     % This is split off purely for the ability to run unit tests
     % against this bit of code without requiring all sorts of mocks.
     {History} = couch_util:get_value(<<"history">>, Props, {[]}),
-    SrcHistory = couch_util:get_value(SrcNode, History, []),
+    SrcHistory = source_history(SrcNode, SrcEpochs, History),
+    TgtEpochs = [{N, S} || [N, S] <- couch_util:get_value(~"target_epochs", Props, [])],
+    % Look in file epochs to see if we can match checkpoints to the sequence
+    % from when the sequence was emitted (possibly when shard was on a
+    % different node)
     UseableHistory = lists:filter(
         fun({Entry}) ->
-            couch_util:get_value(<<"target_node">>, Entry) =:= TgtNode andalso
-                couch_util:get_value(<<"target_uuid">>, Entry) =:= TgtUUID andalso
-                couch_util:get_value(<<"target_seq">>, Entry) =< TgtSeq
+            EntryNode = couch_util:get_value(~"target_node", Entry),
+            EntrySeq = couch_util:get_value(~"target_seq", Entry),
+            SameFile =
+                EntryNode =:= TgtNode orelse
+                    (epoch_owner(EntryNode, EntrySeq, TgtEpochs) andalso
+                        epoch_owner(TgtNode, TgtSeq, TgtEpochs)),
+            SameFile andalso
+                couch_util:get_value(~"target_uuid", Entry) =:= TgtUUID andalso
+                EntrySeq =< TgtSeq
         end,
         SrcHistory
     ),
@@ -433,6 +445,40 @@ find_source_seq_int(SrcDbName, #doc{body = {Props}}, SrcNode0, TgtNode0, TgtUUID
             ),
             0
     end.
+
+% Checkpoints of this node but also of nodes this file was on before
+source_history(SrcNode, SrcEpochs, History) ->
+    Own = couch_util:get_value(SrcNode, History, []),
+    Before = [
+        {Entry}
+     || {N, Entries} <- History,
+        N =/= SrcNode,
+        {Entry} <- Entries,
+        epoch_owner(N, couch_util:get_value(~"source_seq", Entry), SrcEpochs)
+    ],
+    SortFun = fun({A}, {B}) ->
+        couch_util:get_value(~"source_seq", A) >= couch_util:get_value(~"source_seq", B)
+    end,
+    case Before of
+        [] -> Own;
+        [_ | _] -> lists:sort(SortFun, Own ++ Before)
+    end.
+
+% True if the node owned the file at that sequence. Sequence when file was
+% copied to the next node counts for both nodes, since at the start the file
+% would have been the same on both nodes.
+epoch_owner(Node, Seq, Epochs) ->
+    epoch_owner(Node, Seq, Epochs, infinity).
+
+epoch_owner(Node, Seq, [{Node, Start} | _], End) when Seq >= Start, Seq =< End ->
+    true;
+epoch_owner(Node, Seq, [{_, Start} | Rest], _EndSeq) ->
+    epoch_owner(Node, Seq, Rest, Start);
+epoch_owner(_Node, _Seq, [], _End) ->
+    false.
+
+epochs(Db) ->
+    [{atom_to_binary(N), Seq} || {N, Seq} <- couch_db:get_epochs(Db)].
 
 find_split_target_seq(TgtDb, SrcNode0, SrcUUIDPrefix, SrcSeq) ->
     SrcNode =
@@ -729,8 +775,11 @@ push_changes(#acc{} = Acc0) ->
     % checkpoint document if nothing is replicated.
     UpdateSeq = couch_db:get_update_seq(Db0),
     if
-        Seq < UpdateSeq -> ok;
-        true -> throw({finished, 0, Acc0})
+        Seq < UpdateSeq ->
+            ok;
+        true ->
+            checkpoint_moved(Acc0, UpdateSeq),
+            throw({finished, 0, Acc0})
     end,
 
     with_src_db(Acc0, fun(Db) ->
@@ -740,6 +789,35 @@ push_changes(#acc{} = Acc0) ->
         {ok, #acc{seq = LastSeq}} = replicate_batch_multi(Acc2),
         {ok, couch_db:count_changes_since(Db, LastSeq)}
     end).
+
+% If we detect a shard move (last checkpoint was for another node) and there is
+% not change on it after the move, write an updated checkpoint. This will help
+% change feeds avoid a rewind (see find_source_seq/4)
+checkpoint_moved(#acc{db = Db, targets = Targets} = Acc, UpdateSeq) ->
+    SrcNode = atom_to_binary(config:node_name()),
+    SrcEpochs = epochs(Db),
+    TVals = maps:values(Targets),
+    Moved = [T || #tgt{seq = S} = T <- TVals, S =:= UpdateSeq, moved(T, SrcNode, SrcEpochs)],
+    case Moved of
+        [] ->
+            ok;
+        [_ | _] ->
+            % Looks like we moved, do the update
+            with_src_db(Acc, fun(SrcDb) ->
+                [update_locals(T, SrcDb, UpdateSeq) || T <- Moved]
+            end)
+    end.
+
+moved(#tgt{} = Tgt, SrcNode, SrcEpochs) ->
+    #tgt{shard = #shard{node = TgtNode0}, history = {History}} = Tgt,
+    TgtNode = atom_to_binary(TgtNode0),
+    case source_history(SrcNode, SrcEpochs, History) of
+        [{Last} | _] ->
+            % File moved, had another owner
+            couch_util:get_value(~"target_node", Last) =/= TgtNode;
+        [] ->
+            false
+    end.
 
 compare_epochs(Db, #tgt{shard = TgtShard} = Tgt) ->
     #shard{node = Node, name = Name} = TgtShard,
@@ -1132,39 +1210,64 @@ find_source_seq_int_test_() ->
             ?TDEF(t_unknown_uuid),
             ?TDEF(t_ok),
             ?TDEF(t_old_ok),
-            ?TDEF(t_different_node)
+            ?TDEF(t_different_node),
+            ?TDEF(t_target_moved),
+            ?TDEF(t_source_moved)
         ])
     }.
 
 t_unknown_node(_) ->
     ?assertEqual(
-        find_source_seq_int(<<"db">>, doc_(), <<"foo">>, <<"bing">>, <<"bar_uuid">>, 10),
+        find_source_seq_int(~"db", doc_(), ~"foo", ~"bing", ~"bar_uuid", 10, []),
         0
     ).
 
 t_unknown_uuid(_) ->
     ?assertEqual(
-        find_source_seq_int(<<"db">>, doc_(), <<"foo">>, <<"bar">>, <<"teapot">>, 10),
+        find_source_seq_int(~"db", doc_(), ~"foo", ~"bar", ~"teapot", 10, []),
         0
     ).
 
 t_ok(_) ->
     ?assertEqual(
-        find_source_seq_int(<<"db">>, doc_(), <<"foo">>, <<"bar">>, <<"bar_uuid">>, 100),
+        find_source_seq_int(~"db", doc_(), ~"foo", ~"bar", ~"bar_uuid", 100, []),
         100
     ).
 
 t_old_ok(_) ->
     ?assertEqual(
-        find_source_seq_int(<<"db">>, doc_(), <<"foo">>, <<"bar">>, <<"bar_uuid">>, 84),
+        find_source_seq_int(~"db", doc_(), ~"foo", ~"bar", ~"bar_uuid", 84, []),
         50
     ).
 
 t_different_node(_) ->
     ?assertEqual(
-        find_source_seq_int(<<"db">>, doc_(), <<"foo2">>, <<"bar">>, <<"bar_uuid">>, 92),
+        find_source_seq_int(~"db", doc_(), ~"foo2", ~"bar", ~"bar_uuid", 92, []),
         31
     ).
+
+t_target_moved(_) ->
+    % Target copied from bar to baz when it was at 85. The
+    % checkpoint at 100 is from a copy which was left behind on bar.
+    Doc = doc_([[~"baz", 85], [~"bar", 0]]),
+    Find = fun(TgtNode, TgtSeq) ->
+        find_source_seq_int(~"db", Doc, ~"foo", TgtNode, ~"bar_uuid", TgtSeq, [])
+    end,
+    ?assertEqual(90, Find(~"baz", 100)),
+    ?assertEqual(90, Find(~"baz", 85)),
+    % Not a sequence from baz, the file got there at 85
+    ?assertEqual(0, Find(~"baz", 84)),
+    ?assertEqual(100, Find(~"bar", 100)).
+
+t_source_moved(_) ->
+    % File copied from foo to foo3 @ seq=50. Checkpoints from foo after 50 are
+    % from a copy which was left behind there.
+    Find = fun(TgtSeq, SrcEpochs) ->
+        find_source_seq_int(~"db", doc_(), ~"foo3", ~"bar", ~"bar_uuid", TgtSeq, SrcEpochs)
+    end,
+    ?assertEqual(50, Find(100, [{~"foo3", 50}, {~"foo", 0}])),
+    ?assertEqual(40, Find(50, [{~"foo3", 50}, {~"foo", 0}])),
+    ?assertEqual(0, Find(100, [{~"foo3", 0}])).
 
 -define(SNODE, <<"source_node">>).
 -define(SUUID, <<"source_uuid">>).
@@ -1174,6 +1277,9 @@ t_different_node(_) ->
 -define(TSEQ, <<"target_seq">>).
 
 doc_() ->
+    doc_([]).
+
+doc_(TargetEpochs) ->
     Foo_Bar = [
         {[
             {?SNODE, <<"foo">>},
@@ -1248,7 +1354,7 @@ doc_() ->
             {<<"foo2">>, Foo2_Bar}
         ]},
     #doc{
-        body = {[{<<"history">>, History}]}
+        body = {[{~"target_epochs", TargetEpochs}, {~"history", History}]}
     }.
 
 targets_map_test_() ->
