@@ -14,6 +14,7 @@
 
 -export([
     start_args/2,
+    move_args/2,
     source/1,
     targets/2
 ]).
@@ -28,6 +29,15 @@ start_args(Source, Split) ->
         check_node(Source),
         source(Source),
         check_shard_map(Source)
+    ]).
+
+-spec move_args(#shard{}, any()) -> ok | {error, term()}.
+move_args(Source, TargetNode) ->
+    first_error([
+        check_node(Source),
+        source(Source),
+        check_shard_map(Source),
+        check_target_node(Source, TargetNode)
     ]).
 
 -spec source(#shard{}) -> ok | {error, term()}.
@@ -78,6 +88,44 @@ check_node(#shard{node = Node}) when Node =:= node() ->
     ok;
 check_node(#shard{node = Node}) ->
     {error, {source_shard_node_is_not_current_node, Node}}.
+
+-spec check_target_node(#shard{}, any()) -> ok | {error, term()}.
+check_target_node(#shard{node = Node}, Node) ->
+    {error, {target_node_is_source_node, Node}};
+check_target_node(#shard{dbname = DbName, range = Range}, TargetNode) when is_atom(TargetNode) ->
+    first_error([
+        check_member(TargetNode, mem3:nodes(), {target_node_not_in_cluster, TargetNode}),
+        check_member(TargetNode, mem3_util:live_nodes(), {target_node_not_connected, TargetNode}),
+        check_not_decommissioned(TargetNode),
+        check_target_range_free(DbName, Range, TargetNode)
+    ]);
+check_target_node(#shard{}, TargetNode) ->
+    {error, {invalid_target_node, TargetNode}}.
+
+check_member(Elem, List, Error) ->
+    case lists:member(Elem, List) of
+        true -> ok;
+        false -> {error, Error}
+    end.
+
+check_not_decommissioned(Node) ->
+    case mem3:node_info(Node, ~"decom") of
+        true -> {error, {target_node_decommissioned, Node}};
+        ~"true" -> {error, {target_node_decommissioned, Node}};
+        _ -> ok
+    end.
+
+check_target_range_free(DbName, Range, Node) ->
+    Overlapping = [
+        S
+     || #shard{node = N, range = R} = S <- mem3:shards(DbName),
+        N =:= Node,
+        mem3_util:range_overlap(R, Range)
+    ],
+    case Overlapping of
+        [] -> ok;
+        [_ | _] -> {error, {target_node_already_has_range, Node}}
+    end.
 
 -spec target_ranges(#shard{}, [#shard{}]) -> ok | {error, any()}.
 target_ranges(#shard{range = [Begin, End]}, Targets) ->

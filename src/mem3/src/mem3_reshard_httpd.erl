@@ -107,7 +107,14 @@ handle_reshard_req(
     Shard = validate_shard(couch_util:get_value(<<"shard">>, Props)),
     Db = validate_db(couch_util:get_value(<<"db">>, Props)),
     Range = validate_range(couch_util:get_value(<<"range">>, Props)),
-    Type = validate_type(couch_util:get_value(<<"type">>, Props)),
+    Type =
+        case validate_type(couch_util:get_value(~"type", Props)) of
+            split ->
+                split;
+            move ->
+                Target = couch_util:get_value(~"target_node", Props),
+                {move, validate_move_target(Node, Target)}
+        end,
     Res = mem3_reshard_api:create_jobs(Node, Shard, Db, Range, Type),
     case Res of
         [] -> throw(not_found);
@@ -244,8 +251,21 @@ reject_if_disabled() ->
 
 validate_type(<<"split">>) ->
     split;
+validate_type(~"move") ->
+    move;
 validate_type(_Type) ->
-    throw({bad_request, <<"`job type must be `split`">>}).
+    throw({bad_request, ~"`type` must be `split` or `move`"}).
+
+% A move needs a source node and another live node as the target
+validate_move_target(undefined, _Target) ->
+    throw({bad_request, ~"`node` is required for `move` jobs"});
+validate_move_target(_Node, undefined) ->
+    throw({bad_request, ~"`target_node` is required for `move` jobs"});
+validate_move_target(Node, Target0) ->
+    case validate_node(Target0) of
+        Node -> throw({bad_request, ~"`target_node` must be different from `node`"});
+        Target -> Target
+    end.
 
 validate_node(undefined) ->
     undefined;

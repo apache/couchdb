@@ -151,6 +151,7 @@ check: all
 	@$(MAKE) eunit
 	@$(MAKE) mango-test
 	@$(MAKE) elixir
+	@$(MAKE) elixir-cluster
 	@$(MAKE) elixir-search
 	@$(MAKE) nouveau-test
 
@@ -234,6 +235,15 @@ elixir-cluster-with-quorum: elixir-init devclean
 	@dev\run -n 3 -q -a adm:pass \
 	    --degrade-cluster 1 \
 		--no-eval 'mix test --trace --only with_quorum_test $(EXUNIT_OPTS)'
+
+.PHONY: elixir-cluster
+# target: elixir-cluster - Run Elixir tests which need three live cluster nodes
+elixir-cluster: export MIX_ENV=integration
+elixir-cluster: elixir-init devclean
+	@dev\run -n 3 -q -a adm:pass \
+		--locald-config test/elixir/test/config/test-config.ini \
+		--erlang-config rel/files/eunit.config \
+		--no-eval 'mix test --trace --only cluster_test $(EXUNIT_OPTS)'
 
 .PHONY: elixir
 # target: elixir - Run Elixir-based integration tests

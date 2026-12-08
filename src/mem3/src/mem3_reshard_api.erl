@@ -24,12 +24,12 @@
     get_shard_splitting_state/0
 ]).
 
-create_jobs(Node, Shard, Db, Range, split) ->
+create_jobs(Node, Shard, Db, Range, Type) ->
     lists:map(
         fun(S) ->
             N = mem3:node(S),
             Name = mem3:name(S),
-            case rpc:call(N, mem3_reshard, start_split_job, [Name]) of
+            case start_job(N, Name, Type) of
                 {badrpc, Error} ->
                     {error, Error, N, Name};
                 {ok, JobId} ->
@@ -40,6 +40,11 @@ create_jobs(Node, Shard, Db, Range, split) ->
         end,
         pick_shards(Node, Shard, Db, Range)
     ).
+
+start_job(Node, ShardName, split) ->
+    rpc:call(Node, mem3_reshard, start_split_job, [ShardName]);
+start_job(Node, ShardName, {move, TargetNode}) when is_atom(TargetNode) ->
+    rpc:call(Node, mem3_reshard, start_move_job, [ShardName, TargetNode]).
 
 get_jobs() ->
     Nodes = mem3_util:live_nodes(),

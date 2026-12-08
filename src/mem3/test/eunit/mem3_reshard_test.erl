@@ -65,11 +65,14 @@ mem3_reshard_db_test_() ->
                     fun split_twice/1,
                     fun couch_events_are_emitted/1,
                     fun retries_work/1,
+                    fun shard_map_conflict_is_retried/1,
                     fun target_reset_in_initial_copy/1,
                     fun split_an_incomplete_shard_map/1,
                     fun target_shards_are_locked/1,
                     fun doc_in_bad_range_on_source/1,
-                    fun purge_info_in_bad_range_on_source/1
+                    fun purge_info_in_bad_range_on_source/1,
+                    fun move_job_validation/1,
+                    fun move_job_store_roundtrip/1
                 ]
             }
         }
@@ -563,6 +566,27 @@ retries_work(#{db1 := Db}) ->
             ?assertEqual(7, meck:num_calls(couch_db_split, split, 3))
         end)}.
 
+shard_map_conflict_is_retried(#{db1 := Db}) ->
+    {timeout, ?TIMEOUT,
+        ?_test(begin
+            meck:new(mem3_reshard_dbdoc, [passthrough]),
+            meck:new(mem3_db_doc_updater, [passthrough]),
+            meck:expect(
+                mem3_db_doc_updater,
+                update_db_doc,
+                1,
+                meck:seq([meck:val({error, conflict}), meck:passthrough()])
+            ),
+
+            [#shard{name = Shard}] = lists:sort(mem3:local_shards(Db)),
+            {ok, JobId} = mem3_reshard:start_split_job(Shard),
+
+            wait_state(JobId, completed),
+            ?assertEqual(2, meck:num_calls(mem3_db_doc_updater, update_db_doc, 1)),
+            % The job did not have to run the state again
+            ?assertEqual(1, meck:num_calls(mem3_reshard_dbdoc, update_shard_map, 1))
+        end)}.
+
 target_reset_in_initial_copy(#{db1 := Db}) ->
     {timeout, ?TIMEOUT,
         ?_test(begin
@@ -676,6 +700,52 @@ purge_info_in_bad_range_on_source(#{db1 := Db}) ->
             add_shard_purge_info(Shard2, PurgeInfo),
             {ok, JobId2} = mem3_reshard:start_split_job(Shard2),
             wait_state(JobId2, completed)
+        end)}.
+
+% With a single node every move target is rejected
+move_job_validation(#{db1 := Db}) ->
+    {timeout, ?TIMEOUT,
+        ?_test(begin
+            [#shard{name = Shard}] = lists:sort(mem3:local_shards(Db)),
+            Node = config:node_name(),
+            ?assertEqual(
+                {error, {target_node_is_source_node, Node}},
+                mem3_reshard:start_move_job(Shard, Node)
+            ),
+            ?assertEqual(
+                {error, {target_node_not_in_cluster, 'nope@127.0.0.1'}},
+                mem3_reshard:start_move_job(Shard, 'nope@127.0.0.1')
+            ),
+            ?assertEqual([], mem3_reshard:jobs())
+        end)}.
+
+% The target node of a move job is saved and loaded
+move_job_store_roundtrip(#{db1 := Db}) ->
+    {timeout, ?TIMEOUT,
+        ?_test(begin
+            [#shard{name = Shard} = Source] = lists:sort(mem3:local_shards(Db)),
+            TargetNode = 'target@127.0.0.1',
+            Job = #job{
+                id = ~"001-move-store-test",
+                type = move,
+                job_state = stopped,
+                split_state = new,
+                node = config:node_name(),
+                source = Source,
+                target = [Source#shard{node = TargetNode}]
+            },
+            State = mem3_reshard_store:init(#state{}, ~"reshard-job-", ~"reshard-state-test"),
+            ok = mem3_reshard_store:store_job(State, Job),
+            try
+                {ok, Loaded} = mem3_reshard_store:load_job(State, Job#job.id),
+                ?assertEqual(move, Loaded#job.type),
+                ?assertMatch([#shard{name = Shard, node = TargetNode}], Loaded#job.target),
+                Props = mem3_reshard_store:job_to_ejson_props(Loaded, []),
+                ?assertEqual(~"target@127.0.0.1", couch_util:get_value(target_node, Props)),
+                ?assertEqual([Shard], couch_util:get_value(target, Props))
+            after
+                ok = mem3_reshard_store:delete_job(State, Job#job.id)
+            end
         end)}.
 
 intercept_state(State) ->

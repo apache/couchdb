@@ -16,7 +16,7 @@
 -type range_pos() :: non_neg_integer().
 -type split() :: pos_integer().
 -type job_id() :: binary() | undefined.
--type job_type() :: split.
+-type job_type() :: split | move.
 -type time_sec() :: non_neg_integer().
 
 -type shard_split_main_state() ::

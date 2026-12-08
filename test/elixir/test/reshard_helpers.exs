@@ -53,6 +53,18 @@ defmodule ReshardHelpers do
     Couch.post("/_reshard/jobs", body: body)
   end
 
+  def post_move_job(db, node, range, target) do
+    body = %{
+      :type => :move,
+      :db => db,
+      :node => node,
+      :range => range,
+      :target_node => target
+    }
+
+    Couch.post("/_reshard/jobs", body: body)
+  end
+
   def get_job(id) when is_binary(id) do
     Couch.get("/_reshard/jobs/#{id}")
   end

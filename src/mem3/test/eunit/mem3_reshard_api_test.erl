@@ -84,6 +84,7 @@ mem3_reshard_api_test_() ->
                     fun individual_job_start_after_failure/1,
                     fun individual_job_stop_when_cluster_stopped/1,
                     fun create_job_with_invalid_arguments/1,
+                    fun create_move_job_validation/1,
                     fun create_job_with_db/1,
                     fun create_job_with_shard_name/1,
                     fun completed_job_handling/1,
@@ -573,6 +574,48 @@ create_job_with_invalid_arguments({Top, {Db1, _, _}}) ->
                     shard => <<"blah">>
                 })
             )
+        end)}.
+
+create_move_job_validation({Top, {Db1, _, _}}) ->
+    {timeout, ?TIMEOUT,
+        ?_test(begin
+            Jobs = Top ++ ?JOBS,
+            Node = atom_to_binary(config:node_name(), utf8),
+
+            % Unknown type
+            ?assertMatch({400, _}, req(post, Jobs, #{type => bogus, db => Db1})),
+
+            % Move without a source node
+            ?assertMatch(
+                {400, _},
+                req(post, Jobs, #{type => move, db => Db1, target_node => Node})
+            ),
+
+            % Move without a target
+            ?assertMatch(
+                {400, _},
+                req(post, Jobs, #{type => move, db => Db1, node => Node})
+            ),
+
+            % Target is not a cluster node
+            ?assertMatch(
+                {400, _},
+                req(post, Jobs, #{
+                    type => move,
+                    db => Db1,
+                    node => Node,
+                    target_node => ~"nope@127.0.0.1"
+                })
+            ),
+
+            % Target is the source node
+            ?assertMatch(
+                {400, _},
+                req(post, Jobs, #{type => move, db => Db1, node => Node, target_node => Node})
+            ),
+
+            % Nothing was created
+            ?assertMatch({200, #{~"jobs" := []}}, req(get, Jobs))
         end)}.
 
 create_job_with_db({Top, {Db1, _, _}}) ->
