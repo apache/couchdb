@@ -48,7 +48,7 @@
 -include_lib("couch/include/couch_db.hrl").
 -include("mem3_reshard.hrl").
 
-% Batch size for internal replication topoffs
+% Batch size for internal replication
 -define(INTERNAL_REP_BATCH_SIZE, 500).
 -define(DEFAULT_REXI_TIMEOUT, 600000).
 
@@ -113,6 +113,7 @@ checkpoint_done(#job{pid = Pid} = Job) ->
 jobfmt(#job{} = Job) ->
     #job{
         id = Id,
+        type = Type,
         source = #shard{name = Source},
         target = Target,
         split_state = State,
@@ -120,8 +121,8 @@ jobfmt(#job{} = Job) ->
         pid = Pid
     } = Job,
     TargetCount = length(Target),
-    Msg = "#job{~s ~s /~B job_state:~s split_state:~s pid:~p}",
-    Fmt = io_lib:format(Msg, [Id, Source, TargetCount, JobState, State, Pid]),
+    Msg = "#job{~s ~s ~s /~B job_state:~s split_state:~s pid:~p}",
+    Fmt = io_lib:format(Msg, [Id, Type, Source, TargetCount, JobState, State, Pid]),
     lists:flatten(Fmt).
 
 % This is the function which picks between various targets. It is used here as
@@ -377,6 +378,32 @@ initial_copy(#job{} = Job) ->
     Pid = spawn_link(?MODULE, initial_copy_impl, [Job]),
     report(Job#job{workers = [Pid]}).
 
+initial_copy_impl(#job{type = move, source = Source, target = [Target]} = Job) ->
+    % A restarted job resumes from the last checkpoint
+    #shard{name = SourceName} = Source,
+    ioq:set_io_priority({reshard, SourceName}),
+    LogMsg1 = "~p initial_copy (move) started ~s",
+    couch_log:notice(LogMsg1, [?MODULE, shardsstr(Source, [Target])]),
+    check_source_exists(Source, initial_copy),
+    check_target_not_in_shard_map(Job),
+    ok = mem3_reshard_move:create_target(Target),
+    BatchSize = replication_batch_size(),
+    Timeout = config:get_integer("rexi", "shard_split_timeout_msec", ?DEFAULT_REXI_TIMEOUT),
+    Opts = [
+        {batch_size, BatchSize},
+        {batch_count, all},
+        {rexi_timeout, Timeout}
+    ],
+    case mem3_rep:go(Source, #{Target#shard.range => Target}, Opts) of
+        {ok, Count} ->
+            LogMsg2 = "~p initial_copy (move) of ~s finished, count: ~p",
+            couch_log:notice(LogMsg2, [?MODULE, shardsstr(Source, [Target]), Count]),
+            ok;
+        {error, Error} ->
+            LogMsg3 = "~p initial_copy (move) of ~s failed, error: ~p",
+            couch_log:error(LogMsg3, [?MODULE, shardsstr(Source, [Target]), Error]),
+            exit({error, Error})
+    end;
 initial_copy_impl(#job{source = Source, target = Targets0} = Job) ->
     #shard{name = SourceName} = Source,
     Targets = [{R, N} || #shard{range = R, name = N} <- Targets0],
@@ -408,9 +435,7 @@ topoff_impl(#job{source = #shard{} = Source, target = Targets}) ->
     check_source_exists(Source, topoff),
     check_targets_exist(Targets, topoff),
     Timeout = config:get_integer("rexi", "shard_split_timeout_msec", ?DEFAULT_REXI_TIMEOUT),
-    BatchSize = config:get_integer(
-        "rexi", "shard_split_topoff_batch_size", ?INTERNAL_REP_BATCH_SIZE
-    ),
+    BatchSize = replication_batch_size(),
     TMap = #{R => T || #shard{range = R} = T <- Targets},
     Opts = [
         {batch_size, BatchSize},
@@ -428,6 +453,9 @@ topoff_impl(#job{source = #shard{} = Source, target = Targets}) ->
             exit({error, Error})
     end.
 
+replication_batch_size() ->
+    config:get_integer("reshard", "replication_batch_size", ?INTERNAL_REP_BATCH_SIZE).
+
 build_indices(#job{} = Job) ->
     #job{
         source = #shard{name = SourceName} = Source,
@@ -435,8 +463,15 @@ build_indices(#job{} = Job) ->
     } = Job,
     check_source_exists(Source, build_indices),
     {ok, DDocs} = mem3_reshard_index:design_docs(SourceName),
-    Indices = mem3_reshard_index:target_indices(DDocs, Targets),
-    case mem3_reshard_index:spawn_builders(Indices) of
+    % Builders run on the target's node
+    Pids = lists:flatmap(
+        fun(#shard{node = Node} = Target) ->
+            Indices = mem3_reshard_index:target_indices(DDocs, [Target]),
+            mem3_reshard_index:spawn_builders(Indices, Node)
+        end,
+        Targets
+    ),
+    case Pids of
         [] ->
             % Skip the log spam if this is a no-op
             Job#job{workers = []};
@@ -448,18 +483,24 @@ copy_local_docs(#job{split_state = copy_local_docs} = Job) ->
     Pid = spawn_link(?MODULE, copy_local_docs_impl, [Job]),
     report(Job#job{workers = [Pid]}).
 
+copy_local_docs_impl(#job{type = move, source = Source, target = [Target]}) ->
+    LogArg1 = [?MODULE, shardsstr(Source, [Target])],
+    couch_log:notice("~p copy local docs (move) start ~s", LogArg1),
+    ok = mem3_reshard_move:copy_local_docs(Source, Target),
+    ok = mem3_reshard_move:mirror_checkpoints(Source, Target),
+    couch_log:notice("~p copy local docs (move) finished for ~s", LogArg1);
 copy_local_docs_impl(#job{source = Source, target = Targets0}) ->
     #shard{name = SourceName} = Source,
     Targets = [{R, N} || #shard{range = R, name = N} <- Targets0],
     TMap = maps:from_list(Targets),
-    LogArg1 = [?MODULE, shardsstr(Source, Targets)],
+    LogArg1 = [?MODULE, shardsstr(Source, Targets0)],
     couch_log:notice("~p copy local docs start ~s", LogArg1),
     case couch_db_split:copy_local_docs(SourceName, TMap, fun pickfun/3) of
         ok ->
             couch_log:notice("~p copy local docs finished for ~s", LogArg1),
             ok;
         {error, Error} ->
-            LogArg2 = [?MODULE, shardsstr(Source, Targets), Error],
+            LogArg2 = [?MODULE, shardsstr(Source, Targets0), Error],
             couch_log:error("~p copy local docs failed for ~s ~p", LogArg2),
             exit({error, Error})
     end.
@@ -511,8 +552,16 @@ source_delete(#job{} = Job) ->
     Pid = spawn_link(?MODULE, source_delete_impl, [Job]),
     report(Job#job{workers = [Pid]}).
 
-source_delete_impl(#job{source = #shard{name = Name}, target = Targets}) ->
+source_delete_impl(#job{type = Type, source = #shard{name = Name} = Source, target = Targets}) ->
     check_targets_exist(Targets, source_delete),
+    case Type of
+        move ->
+            % Mirror the checkpoint of the last topoff too
+            [Target] = Targets,
+            ok = mem3_reshard_move:mirror_checkpoints(Source, Target);
+        _ ->
+            ok
+    end,
     case config:get_boolean("mem3_reshard", "delete_source", true) of
         true ->
             case couch_server:delete(Name, [?ADMIN_CTX]) of
@@ -537,8 +586,11 @@ source_delete_impl(#job{source = #shard{name = Name}, target = Targets}) ->
             LogMsg = "~p : according to configuration not deleting source ~p",
             couch_log:warning(LogMsg, [?MODULE, Name])
     end,
-    TNames = [TName || #shard{name = TName} <- Targets],
-    lists:foreach(fun(TName) -> couch_event:notify(TName, updated) end, TNames).
+    lists:foreach(fun(T) -> mem3_reshard_move:notify_updated(T) end, Targets),
+    case Type of
+        move -> lists:foreach(fun(T) -> mem3_reshard_move:push_from_peers(T) end, Targets);
+        _ -> ok
+    end.
 
 completed(#job{} = Job) ->
     couch_log:notice("~p : ~p completed, exit normal", [?MODULE, jobfmt(Job)]),
@@ -608,18 +660,28 @@ check_source_exists(#shard{name = Name}, StateName) ->
 
 check_targets_exist(Targets, StateName) ->
     lists:foreach(
-        fun(#shard{name = Name}) ->
-            case couch_server:exists(Name) of
+        fun(#shard{name = Name, node = Node} = Target) ->
+            case mem3_reshard_move:shard_exists(Target) of
                 true ->
                     ok;
                 false ->
-                    ErrMsg = "~p target ~p is unexpectedly missing in ~p",
-                    couch_log:error(ErrMsg, [?MODULE, Name, StateName]),
+                    ErrMsg = "~p target ~p on ~p is unexpectedly missing in ~p",
+                    couch_log:error(ErrMsg, [?MODULE, Name, Node, StateName]),
                     exit({error, missing_target})
             end
         end,
         Targets
     ).
+
+check_target_not_in_shard_map(#job{source = Source, target = [Target]} = Job) ->
+    case mem3_reshard_move:target_in_shard_map(Source, Target) of
+        true ->
+            LogMsg = "~p : ~p target unexpectedly found in shard map ~p",
+            couch_log:error(LogMsg, [?MODULE, jobfmt(Job), Target#shard.name]),
+            error({target_present_in_shard_map, Target#shard.name});
+        false ->
+            ok
+    end.
 
 -spec max_retries() -> integer().
 max_retries() ->
@@ -642,14 +704,37 @@ info_delete(Key, StateInfo) ->
     lists:keydelete(Key, 1, StateInfo).
 
 -spec shardsstr(#shard{}, #shard{} | [#shard{}]) -> string().
-shardsstr(#shard{name = SourceName}, #shard{name = TargetName}) ->
-    lists:flatten(io_lib:format("~s -> ~s", [SourceName, TargetName]));
-shardsstr(#shard{name = SourceName}, Targets) ->
-    TNames = [TN || #shard{name = TN} <- Targets],
-    TargetsStr = string:join([binary_to_list(T) || T <- TNames], ","),
-    lists:flatten(io_lib:format("~s -> ~s", [SourceName, TargetsStr])).
+shardsstr(#shard{} = Source, #shard{} = Target) ->
+    shardsstr(Source, [Target]);
+shardsstr(#shard{} = Source, Targets) when is_list(Targets) ->
+    TargetsStr = string:join([shardstr(T) || T <- Targets], ","),
+    lists:flatten(io_lib:format("~s -> ~s", [shardstr(Source), TargetsStr])).
+
+shardstr(#shard{name = Name, node = Node}) ->
+    lists:flatten(io_lib:format("~s@~s", [Name, Node])).
 
 -spec reset_target(#job{}) -> #job{}.
+reset_target(#job{type = move, source = Source, target = [Target]} = Job) ->
+    #shard{name = Name, node = Node} = Target,
+    case mem3_reshard_move:target_in_shard_map(Source, Target) of
+        true ->
+            LogMsg1 = "~p : ~p target unexpectedly found in shard map ~p",
+            couch_log:error(LogMsg1, [?MODULE, jobfmt(Job), Name]),
+            error({target_present_in_shard_map, Name});
+        false ->
+            LogMsg2 = "~p : ~p resetting ~p target on ~p",
+            couch_log:warning(LogMsg2, [?MODULE, jobfmt(Job), Name, Node]),
+            % A target left behind is reused by the next job
+            try mem3_reshard_move:delete_target(Target) of
+                ok -> ok;
+                not_found -> ok
+            catch
+                exit:Reason ->
+                    LogMsg3 = "~p : ~p could not reset target ~p on ~p : ~p",
+                    couch_log:error(LogMsg3, [?MODULE, jobfmt(Job), Name, Node, Reason])
+            end
+    end,
+    Job;
 reset_target(#job{source = Source, target = Targets} = Job) ->
     ShardNames =
         try

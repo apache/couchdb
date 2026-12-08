@@ -59,6 +59,13 @@ Resharding Configuration
              [reshard]
              retry_interval_sec = 10
 
+    .. config:option:: replication_batch_size :: Internal replication batch size
+
+        Batch size for internal replication in resharding jobs::
+
+             [reshard]
+             replication_batch_size = 500
+
     .. config:option:: delete_source :: Delete source after resharding
 
         Indicates if the source shard should be deleted after resharding has

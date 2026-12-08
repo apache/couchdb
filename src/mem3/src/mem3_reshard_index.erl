@@ -16,6 +16,7 @@
     design_docs/1,
     target_indices/2,
     spawn_builders/1,
+    spawn_builders/2,
     build_index/2
 ]).
 
@@ -48,8 +49,12 @@ target_indices(Docs, Targets) ->
     lists:flatten(Indices).
 
 spawn_builders(Indices) ->
+    spawn_builders(Indices, config:node_name()).
+
+% Builders run on the target's node
+spawn_builders(Indices, Node) when is_atom(Node) ->
     Retries = max_retries(),
-    [spawn_link(?MODULE, build_index, [Idx, Retries]) || Idx <- Indices].
+    [spawn_link(Node, ?MODULE, build_index, [Idx, Retries]) || Idx <- Indices].
 
 %% Private API
 
@@ -176,6 +181,8 @@ index_info({?MRVIEW, DbName, MRSt}) ->
     GroupName = couch_mrview_index:get(idx_name, MRSt),
     {DbName, GroupName};
 index_info({?DREYFUS, DbName, Index}) ->
+    {DbName, Index};
+index_info({?NOUVEAU, DbName, Index}) ->
     {DbName, Index}.
 
 has_app(App) ->

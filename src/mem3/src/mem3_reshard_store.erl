@@ -129,7 +129,13 @@ job_to_ejson_props(#job{source = Source, target = Targets} = Job, Opts) ->
         {start_time, StartTime},
         {update_time, UpdateTime},
         {history, History}
-    ].
+    ] ++ target_node_props(Job).
+
+% Move targets are on another node, save it as well
+target_node_props(#job{type = move, target = [#shard{node = Node} | _]}) ->
+    [{target_node, atom_to_binary(Node, utf8)}];
+target_node_props(#job{}) ->
+    [].
 
 state_to_ejson_props(#state{} = State) ->
     [
@@ -207,6 +213,7 @@ job_from_ejson({Props}) ->
     TStarted = couch_util:get_value(<<"start_time">>, Props),
     TUpdated = couch_util:get_value(<<"update_time">>, Props),
     History = couch_util:get_value(<<"history">>, Props),
+    TargetNode = couch_util:get_value(~"target_node", Props),
     #job{
         id = Id,
         type = binary_to_atom(Type, utf8),
@@ -217,9 +224,15 @@ job_from_ejson({Props}) ->
         start_time = TStarted,
         update_time = TUpdated,
         source = mem3_reshard:shard_from_name(Source),
-        target = [mem3_reshard:shard_from_name(T) || T <- Target],
+        target = [target_from_ejson(T, TargetNode) || T <- Target],
         history = history_from_ejson(History)
     }.
+
+target_from_ejson(Name, undefined) ->
+    mem3_reshard:shard_from_name(Name);
+target_from_ejson(Name, TargetNode) when is_binary(TargetNode) ->
+    Shard = mem3_reshard:shard_from_name(Name),
+    Shard#shard{node = binary_to_atom(TargetNode, utf8)}.
 
 state_from_ejson(#state{} = State, {Props}) ->
     StateVal = couch_util:get_value(<<"state">>, Props),

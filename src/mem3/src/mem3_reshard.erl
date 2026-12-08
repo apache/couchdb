@@ -21,6 +21,7 @@
     stop/1,
 
     start_split_job/1,
+    start_move_job/2,
     stop_job/2,
     resume_job/1,
     remove_job/1,
@@ -88,6 +89,15 @@ start_split_job(#shard{} = Source, Split) ->
         true -> {error, resharding_disabled};
         false -> validate_and_start_job(Source, Split)
     end.
+
+-spec start_move_job(#shard{} | binary(), node()) -> {ok, binary()} | {error, any()}.
+start_move_job(#shard{} = Src, TgtNode) when is_atom(TgtNode) ->
+    case is_disabled() of
+        true -> {error, resharding_disabled};
+        false -> validate_and_start_move_job(Src, TgtNode)
+    end;
+start_move_job(ShardName, TargetNode) when is_binary(ShardName), is_atom(TargetNode) ->
+    start_move_job(shard_from_name(ShardName), TargetNode).
 
 -spec stop_job(binary(), binary()) -> ok | {error, any()}.
 stop_job(JobId, Reason) when is_binary(JobId), is_binary(Reason) ->
@@ -380,6 +390,28 @@ validate_and_start_job(#shard{} = Source, Split) ->
                 {error, Error} ->
                     {error, Error}
             end;
+        {error, Error} ->
+            {error, Error}
+    end.
+
+validate_and_start_move_job(#shard{} = Source, TgtNode) ->
+    case mem3_reshard_validate:move_args(Source, TgtNode) of
+        ok ->
+            Target = Source#shard{node = TgtNode},
+            TStamp = now_sec(),
+            Job = #job{
+                type = move,
+                job_state = new,
+                split_state = new,
+                start_time = TStamp,
+                update_time = TStamp,
+                node = node(),
+                source = Source,
+                target = [Target]
+            },
+            Job1 = Job#job{id = job_id(Job)},
+            Job2 = update_job_history(Job1),
+            gen_server:call(?MODULE, {start_job, Job2}, infinity);
         {error, Error} ->
             {error, Error}
     end.

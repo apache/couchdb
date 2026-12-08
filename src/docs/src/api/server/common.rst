@@ -2688,6 +2688,7 @@ You can verify the change by obtaining a list of UUIDs:
     :>json string source: For ``split`` jobs this will be the source shard.
     :>json list target: For ``split`` jobs this will be a list of two or more
                         target shards.
+    :>json string target_node: For ``move`` jobs this is the destination node.
     :>json list history: List of json objects recording a job's state
                          transition history.
 
@@ -2751,14 +2752,22 @@ You can verify the change by obtaining a list of UUIDs:
     :<header Accept: - :mimetype:`application/json`
     :>header Content-Type: - :mimetype:`application/json`
 
-    :<json string type: Type of job. Currently only ``"split"`` is accepted.
+    :<json string type: Type of job. Either ``"split"`` or ``"move"``.
 
     :<json string db: Database to split. This is mutually exclusive with the
                       ``"shard``" field.
 
     :<json string node: Split shards on a particular node. This is an optional
                         parameter. The value should be one of the nodes
-                        returned from the ``_membership`` endpoint.
+                        returned from the ``_membership`` endpoint. For
+                        ``"move"`` jobs this parameter is required and is the
+                        node holding the shard copy to be moved.
+
+    :<json string target_node: For ``"move"`` jobs only, and required for
+                               them. The node to move the shard copy to. It
+                               must be one of the nodes returned from the
+                               ``_membership`` endpoint, must be connected,
+                               and must not already hold a copy of the range.
 
     :<json string range: Split shards copies in the given range. The range
                          format is ``hhhhhhhh-hhhhhhhh`` where ``h`` is a
