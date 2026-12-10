@@ -1,7 +1,7 @@
 [tools]
-elixir = "1.20.1-otp-27"
-erlang = '27'
-java = '21'
+elixir = "1.20.1-otp-28"
+erlang = '28'
+java = '25'
 nodejs = '24'
 python = '3'
 sbt = "1.11.7"
