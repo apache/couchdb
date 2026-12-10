@@ -81,9 +81,11 @@ handle_call({open_error, DbName, Sig, Error}, {OpenerPid, _}, State) ->
     {reply, ok, State}.
 
 handle_cast({cleanup, DbName}, State) ->
+    stop_indexes(DbName),
     clouseau_rpc:cleanup(DbName),
     {noreply, State};
 handle_cast({rename, DbName}, State) ->
+    stop_indexes(DbName),
     clouseau_rpc:rename(DbName),
     {noreply, State}.
 
@@ -129,6 +131,12 @@ handle_db_event(DbName, deleted, _St) ->
     {ok, nil};
 handle_db_event(_DbName, _Event, _St) ->
     {ok, nil}.
+
+% dreyfus_index no longer stops when its db goes down, so stop the indexes of a
+% deleted or renamed db here. That also closes them in Clouseau.
+stop_indexes(DbName) ->
+    Pids = [Pid || {_, Pid} <- ets:match_object(?BY_SIG, {{DbName, '_'}, '_'}), is_pid(Pid)],
+    lists:foreach(fun(Pid) -> exit(Pid, shutdown) end, Pids).
 
 new_index(DbName, #index{sig = Sig} = Index) ->
     case (catch dreyfus_index:start_link(DbName, Index)) of

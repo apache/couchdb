@@ -304,6 +304,11 @@ handle_info({'EXIT', Pid, Reason}, State) ->
     % probably dreyfus_index_manager.
     couch_log:notice("Unknown pid ~p closed with reason ~p", [Pid, Reason]),
     {stop, normal, State};
+% couch_server kills an idle db to stay under max_dbs_open, which says nothing
+% about the index. A delete kills the db the same way, so the indexes of
+% deleted dbs are stopped in dreyfus_index_manager instead.
+handle_info({'DOWN', _, _, _, Reason}, State) when Reason =:= killed; Reason =:= normal ->
+    {noreply, State};
 handle_info(
     {'DOWN', _, _, Pid, Reason},
     #state{
