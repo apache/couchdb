@@ -36,6 +36,7 @@ teardown(#{} = Dbs) ->
     maps:map(fun(_, Db) -> delete_db(Db) end, Dbs),
     config:delete("reshard", "index_retry_interval_sec", _Persist1 = false),
     config:delete("reshard", "retry_interval_sec", _Persist2 = false),
+    config:delete("reshard", "update_shard_map_timeout_sec", _Persist3 = false),
     meck:unload().
 
 start_couch() ->
@@ -66,6 +67,8 @@ mem3_reshard_db_test_() ->
                     fun couch_events_are_emitted/1,
                     fun retries_work/1,
                     fun shard_map_conflict_is_retried/1,
+                    fun shard_map_update_is_rerun/1,
+                    fun shard_map_update_timeout_can_be_set/1,
                     fun target_reset_in_initial_copy/1,
                     fun split_an_incomplete_shard_map/1,
                     fun target_shards_are_locked/1,
@@ -587,6 +590,46 @@ shard_map_conflict_is_retried(#{db1 := Db}) ->
             ?assertEqual(1, meck:num_calls(mem3_reshard_dbdoc, update_shard_map, 1))
         end)}.
 
+shard_map_update_is_rerun(#{db1 := Db}) ->
+    {timeout, ?TIMEOUT,
+        ?_test(begin
+            meck:new(mem3_db_doc_updater, [passthrough]),
+            % The shard map is updated, then the update returns an error
+            meck:expect(mem3_db_doc_updater, update_db_doc, fun(Doc) ->
+                {ok, _} = meck:passthrough([Doc]),
+                {error, timeout}
+            end),
+
+            [#shard{name = Shard}] = lists:sort(mem3:local_shards(Db)),
+            {ok, JobId} = mem3_reshard:start_split_job(Shard),
+
+            ?assertEqual(ok, wait_state(JobId, completed)),
+            ?assertEqual(1, meck:num_calls(mem3_db_doc_updater, update_db_doc, 1)),
+            ?assertEqual(2, length(mem3:local_shards(Db)))
+        end)}.
+
+shard_map_update_timeout_can_be_set(#{db1 := Db}) ->
+    {timeout, ?TIMEOUT,
+        ?_test(begin
+            config:set("reshard", "update_shard_map_timeout_sec", "1", false),
+            TestPid = self(),
+            meck:new(mem3_reshard_dbdoc, [passthrough]),
+            meck:expect(mem3_reshard_dbdoc, update_shard_map, fun(_) ->
+                TestPid ! updating,
+                timer:sleep(infinity)
+            end),
+
+            [#shard{name = Shard}] = lists:sort(mem3:local_shards(Db)),
+            {ok, JobId} = mem3_reshard:start_split_job(Shard),
+            receive
+                updating -> ok
+            end,
+
+            % The job waits for the update for 1 second, not the default 60
+            {USec, ok} = timer:tc(fun() -> mem3_reshard:stop_job(JobId, ~"stop") end),
+            ?assert(USec < 30000000)
+        end)}.
+
 target_reset_in_initial_copy(#{db1 := Db}) ->
     {timeout, ?TIMEOUT,
         ?_test(begin
@@ -648,8 +691,8 @@ target_shards_are_locked(#{db1 := Db}) ->
                 couch_db:open_int(Target0, [])
             ),
 
-            % Send two continues for two targets
-            JobPid ! continue,
+            % Let the job continue and open the targets
+            meck:delete(couch_db, start_link, 4),
             JobPid ! continue,
 
             wait_state(JobId, completed)
@@ -765,7 +808,7 @@ intercept_state(State) ->
     end).
 
 wait_state(JobId, State) ->
-    test_util:wait(
+    ok = test_util:wait(
         fun() ->
             case mem3_reshard:job(JobId) of
                 {ok, {Props}} ->

@@ -46,18 +46,36 @@ update_shard_map(#job{source = Source} = Job) ->
 update_db_doc(#job{type = Type, source = Source, target = Target} = Job, Retries) ->
     case mem3:get_db_doc(mem3:dbname(Source#shard.name)) of
         {ok, #doc{body = Body} = Doc} ->
-            NewBody = update_shard_props(Body, Source, Target, Type),
-            case mem3:update_db_doc(Doc#doc{body = NewBody}) of
-                {ok, _} ->
+            case is_updated(Body, Source, Target) of
+                true ->
+                    % A retried or restarted job may have updated it already
                     ok;
-                {error, conflict} when Retries > 0 ->
-                    update_db_doc(Job, Retries - 1);
-                {error, UpdateError} ->
-                    exit(UpdateError)
+                false ->
+                    NewBody = update_shard_props(Body, Source, Target, Type),
+                    case mem3:update_db_doc(Doc#doc{body = NewBody}) of
+                        {ok, _} ->
+                            ok;
+                        {error, conflict} when Retries > 0 ->
+                            update_db_doc(Job, Retries - 1);
+                        {error, UpdateError} ->
+                            exit(UpdateError)
+                    end
             end;
         Error ->
             exit(Error)
     end.
+
+is_updated({Props}, #shard{} = Source, [#shard{} | _] = Targets) ->
+    {ByNode} = couch_util:get_value(~"by_node", Props, {[]}),
+    {ByRange} = couch_util:get_value(~"by_range", Props, {[]}),
+    InByNode = fun(#shard{} = S) ->
+        lists:member(range_key(S), couch_util:get_value(node_key(S), ByNode, []))
+    end,
+    InByRange = fun(#shard{} = S) ->
+        lists:member(node_key(S), couch_util:get_value(range_key(S), ByRange, []))
+    end,
+    not InByNode(Source) andalso not InByRange(Source) andalso
+        lists:all(InByNode, Targets) andalso lists:all(InByRange, Targets).
 
 update_shard_props({Props0}, #shard{} = Source, [#shard{} | _] = Targets, Type) ->
     {ByNode0} = couch_util:get_value(<<"by_node">>, Props0, {[]}),
@@ -216,6 +234,8 @@ update_shard_props_split_test() ->
     Source = shard(n1, [0, 16#ffffffff]),
     Targets = [shard(n1, [0, 16#7fffffff]), shard(n1, [16#80000000, 16#ffffffff])],
     {Props} = update_shard_props(Props0, Source, Targets, split),
+    ?assertNot(is_updated(Props0, Source, Targets)),
+    ?assert(is_updated({Props}, Source, Targets)),
     ?assertEqual(
         {[{~"n1", [?R07, ?R8F]}, {~"n2", [?R0F]}]},
         get(~"by_node", Props)
@@ -237,6 +257,8 @@ update_shard_props_move_test() ->
     Source = shard(n1, [0, 16#7fffffff]),
     Targets = [shard(n3, [0, 16#7fffffff])],
     {Props} = update_shard_props(Props0, Source, Targets, move),
+    ?assertNot(is_updated(Props0, Source, Targets)),
+    ?assert(is_updated({Props}, Source, Targets)),
     ?assertEqual(
         {[{~"n1", [?R8F]}, {~"n2", [?R07, ?R8F]}, {~"n3", [?R07]}]},
         get(~"by_node", Props)
@@ -255,6 +277,8 @@ update_shard_props_move_last_range_test() ->
     Source = shard(n1, [0, 16#ffffffff]),
     Targets = [shard(n3, [0, 16#ffffffff])],
     {Props} = update_shard_props(Props0, Source, Targets, move),
+    ?assertNot(is_updated(Props0, Source, Targets)),
+    ?assert(is_updated({Props}, Source, Targets)),
     % n1 by_node entry should be be empty to it should be gone altogether
     ?assertEqual({[{~"n2", [?R0F]}, {~"n3", [?R0F]}]}, get(~"by_node", Props)),
     ?assertEqual({[{?R0F, [~"n2", ~"n3"]}]}, get(~"by_range", Props)).

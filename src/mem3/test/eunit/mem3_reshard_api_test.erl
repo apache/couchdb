@@ -769,6 +769,7 @@ handle_db_deletion_in_build_indices({Top, {Db1, _, _}}) ->
 handle_db_deletion_in_update_shard_map({Top, {Db1, _, _}}) ->
     {timeout, ?TIMEOUT,
         ?_test(begin
+            config:set("reshard", "retry_interval_sec", "0", false),
             JobId = delete_source_in_state(Top, Db1, update_shardmap),
             wait_state(Top ++ ?JOBS ++ ?b2l(JobId) ++ "/state", <<"failed">>)
         end)}.
@@ -968,7 +969,7 @@ cancel_intercept() ->
     end).
 
 wait_state(Url, State) ->
-    test_util:wait(
+    ok = test_util:wait(
         fun() ->
             case req(get, Url) of
                 {200, #{<<"state">> := State}} ->

@@ -562,29 +562,17 @@ source_delete_impl(#job{type = Type, source = #shard{name = Name} = Source, targ
         _ ->
             ok
     end,
-    case config:get_boolean("mem3_reshard", "delete_source", true) of
-        true ->
-            case couch_server:delete(Name, [?ADMIN_CTX]) of
-                ok ->
-                    couch_log:notice(
-                        "~p : deleted source shard ~p",
-                        [?MODULE, Name]
-                    );
-                not_found ->
-                    couch_log:warning(
-                        "~p : source was already deleted ~p",
-                        [?MODULE, Name]
-                    )
-            end;
-        false ->
-            % Emit deleted event even when not actually deleting the files this
-            % is the second one emitted, the other one was before
-            % wait_source_close. They should be idempotent. This one is just to
-            % match the one that couch_server would emit had the config not
-            % been set
-            couch_event:notify(Name, deleted),
-            LogMsg = "~p : according to configuration not deleting source ~p",
-            couch_log:warning(LogMsg, [?MODULE, Name])
+    case couch_server:delete(Name, [?ADMIN_CTX]) of
+        ok ->
+            couch_log:notice(
+                "~p : deleted source shard ~p",
+                [?MODULE, Name]
+            );
+        not_found ->
+            couch_log:warning(
+                "~p : source was already deleted ~p",
+                [?MODULE, Name]
+            )
     end,
     lists:foreach(fun(T) -> mem3_reshard_move:notify_updated(T) end, Targets),
     case Type of
@@ -693,7 +681,7 @@ retry_interval_sec() ->
 
 -spec update_shard_map_timeout_sec() -> integer().
 update_shard_map_timeout_sec() ->
-    config:get_integer("reshard", "update_shardmap_timeout_sec", 60).
+    config:get_integer("reshard", "update_shard_map_timeout_sec", 60).
 
 -spec info_update(atom(), any(), [tuple()]) -> [tuple()].
 info_update(Key, Val, StateInfo) ->

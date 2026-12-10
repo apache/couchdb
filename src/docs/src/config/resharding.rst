@@ -66,16 +66,6 @@ Resharding Configuration
              [reshard]
              replication_batch_size = 500
 
-    .. config:option:: delete_source :: Delete source after resharding
-
-        Indicates if the source shard should be deleted after resharding has
-        finished. By default, it is ``true`` as that would recover the space
-        utilized by the shard. When debugging or when extra safety is required,
-        this can be switched to ``false``::
-
-             [reshard]
-             delete_source = true
-
     .. config:option:: update_shard_map_timeout_sec :: Shard map update waiting time
 
         How many seconds to wait for the shard map update operation to
