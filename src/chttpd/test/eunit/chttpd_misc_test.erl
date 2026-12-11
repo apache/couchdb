@@ -206,7 +206,8 @@ node_test_() ->
                 [
                     ?TDEF_FE(t_system),
                     ?TDEF_FE(t_versions_with_clouseau),
-                    ?TDEF_FE(t_versions_without_clouseau)
+                    ?TDEF_FE(t_versions_without_clouseau),
+                    ?TDEF_FE(t_versions_with_bad_clouseau)
                 ]
             }
         }
@@ -267,10 +268,10 @@ t_versions_with_clouseau(Url) ->
     ).
 
 t_versions_without_clouseau(Url) ->
-    ok = meck:expect(clouseau_rpc, version, 0, {'EXIT', noconnection}),
+    ok = meck:expect(ioq, call_search, 3, {'EXIT', noconnection}),
     {ok, Code, _, Body} = req_get(Url ++ "/_node/_local/_versions"),
     ?assertEqual(200, Code),
-    ?assertNot(maps:is_key(<<"search">>, Body)),
+    ?assertNot(is_map_key(~"clouseau", Body)),
     ?assertMatch(
         #{
             <<"javascript_engine">> := #{<<"name">> := _},
@@ -278,6 +279,24 @@ t_versions_without_clouseau(Url) ->
             <<"erlang">> := #{
                 <<"supported_hashes">> := [_ | _],
                 <<"version">> := _
+            }
+        },
+        Body
+    ).
+
+t_versions_with_bad_clouseau(Url) ->
+    Error = {{nodedown, 'clouseau@127.0.0.1'}, {gen_server, call, []}},
+    ok = meck:expect(ioq, call_search, 3, meck:raise(exit, Error)),
+    {ok, Code, _, Body} = req_get(Url ++ "/_node/_local/_versions"),
+    ?assertEqual(200, Code),
+    ?assertNot(is_map_key(~"clouseau", Body)),
+    ?assertMatch(
+        #{
+            ~"javascript_engine" := #{~"name" := _},
+            ~"collation_driver" := #{~"name" := ~"libicu"},
+            ~"erlang" := #{
+                ~"supported_hashes" := [_ | _],
+                ~"version" := _
             }
         },
         Body
