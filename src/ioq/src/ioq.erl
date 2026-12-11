@@ -228,6 +228,15 @@ choose_next_request(Index, State) ->
     end.
 
 submit_request(#request{} = Request, #state{} = State) ->
-    Ref = monitor(process, Request#request.fd),
-    Request#request.fd ! {'$gen_call', {self(), Ref}, Request#request.msg},
-    State#state{running = [Request#request{ref = Ref} | State#state.running]}.
+    #request{fd = Fd, msg = Msg, from = From} = Request,
+    try monitor(process, Fd) of
+        Ref ->
+            Fd ! {'$gen_call', {self(), Ref}, Msg},
+            State#state{running = [Request#request{ref = Ref} | State#state.running]}
+    catch
+        error:badarg ->
+            % monitor/2 raises a badarg if Fd={Name, Node} if dist is not
+            % setup. Handle like a noconnection exit and try another request.
+            gen_server:reply(From, {'EXIT', noconnection}),
+            make_next_request(State)
+    end.

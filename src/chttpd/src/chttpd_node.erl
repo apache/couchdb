@@ -320,14 +320,16 @@ get_versions() ->
                 #{name => EngineName}
         end,
     ClouseauResponse =
+        % A disconnected clouseau node can return as {'EXIT', _} tuple or raise
+        % depending on ioq bypass setup
         case clouseau_rpc:version() of
-            {ok, Version} when is_binary(Version) ->
+            {ok, Version} ->
                 #{
                     clouseau => #{
                         version => Version
                     }
                 };
-            _ ->
+            {error, _} ->
                 #{}
         end,
     BaseResponse = #{

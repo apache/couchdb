@@ -291,24 +291,23 @@ cleanup(DbName, #{} = SigMap) ->
 analyze(Analyzer, Text) ->
     rpc({analyzer, clouseau()}, {analyze, Analyzer, Text}).
 
--spec version() -> string_as_binary(_).
-
+-spec version() -> {ok, binary()} | {error, term()}.
 version() ->
-    rpc({main, clouseau()}, version).
+    try rpc({main, clouseau()}, version) of
+        {ok, Ver} when is_binary(Ver) -> {ok, Ver};
+        _ -> {error, noconnection}
+    catch
+        _:_ ->
+            {error, noconnection}
+    end.
 
 -spec clouseau_major_vsn() -> binary() | throw({atom(), binary()}).
 clouseau_major_vsn() ->
     case version() of
         {ok, <<Major, _/binary>>} ->
             <<Major>>;
-        {'EXIT', noconnection} ->
-            throw({noconnection, <<"Clouseau node is not connected.">>});
-        {ok, null} ->
-            %% Backward compatibility:
-            %% If we run Clouseau from source code, remsh will return
-            %% `{ok, null}` for Clouseau <= 2.25.0.
-            %% See PR: https://github.com/cloudant-labs/clouseau/pull/106
-            <<$2>>
+        {error, noconnection} ->
+            throw({noconnection, <<"Clouseau node is not connected.">>})
     end.
 
 -spec connected() -> boolean().
@@ -323,16 +322,9 @@ connected() ->
             case net_adm:ping(clouseau()) of
                 pong ->
                     % We can ping, but is the main process up?
-                    %
-                    % In versions 2.x (at least) this was a possibility
-                    %  > clouseau_rpc:version().
-                    %     {'EXIT',noconnection}
-                    %
-                    try version() of
+                    case version() of
                         {ok, _} -> true;
-                        _ -> false
-                    catch
-                        _:_ -> false
+                        {error, _} -> false
                     end;
                 _ ->
                     false
