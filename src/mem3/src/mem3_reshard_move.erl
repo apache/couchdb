@@ -87,6 +87,9 @@ mirror_checkpoints(#shard{} = Src, #shard{} = Tgt) ->
         SrcUUID = couch_db:get_uuid(Db),
         DocId = mem3_rep:make_local_id(SrcUUID, TgtUUID),
         case couch_db:open_doc(Db, DocId, [ejson_body]) of
+            {ok, #doc{}} when SrcUUID =:= TgtUUID ->
+                % Target is a file copy, it needs no mirrored checkpoint
+                ok;
             {ok, #doc{body = {Props}}} ->
                 Doc = flip_doc(Props, SrcNode, SrcUUID, TgtNode, TgtUUID),
                 ok = write_local_docs(TgtNode, TgtName, [Doc]);

@@ -29,7 +29,15 @@ defmodule ReshardMoveTest do
   end
 
   test "move shard to another node", context do
-    db = context[:db]
+    move_shard(context[:db], "true")
+  end
+
+  test "move shard without file copy", context do
+    move_shard(context[:db], "false")
+  end
+
+  defp move_shard(db, file_copy) do
+    set_config({"reshard", "move_file_copy", file_copy})
     nodes = cluster_nodes()
     assert length(nodes) == 3
 
@@ -100,6 +108,11 @@ defmodule ReshardMoveTest do
     resp = Couch.get("/#{db}/_shards")
     assert resp.status_code == 200
     assert resp.body["shards"][range] == Enum.sort([other, target])
+
+    # If we do a file copy we keep the same uuid
+    same_uuid = shard_uuid(target, shard) == source_uuid
+    assert same_uuid == (file_copy == "true")
+    assert shard_uuid(other, shard) == other_uuid
 
     # Every node returns the same docs, view rows, local doc and purge
     expected_docs = @docs + @new_docs + 1 - 1
