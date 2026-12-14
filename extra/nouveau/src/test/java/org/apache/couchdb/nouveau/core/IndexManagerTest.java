@@ -14,8 +14,10 @@
 package org.apache.couchdb.nouveau.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.ws.rs.WebApplicationException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -133,6 +135,12 @@ public class IndexManagerTest {
         manager.deleteAll("foo/*", List.of("bar"));
         assertClosed(index);
         assertThat(countIndexes()).isEqualTo(1);
+    }
+
+    @Test
+    public void blockRootDirEscape() throws Exception {
+        final IndexDefinition indexDefinition = new IndexDefinition();
+        assertThrows(WebApplicationException.class, () -> manager.create("../foo", indexDefinition));
     }
 
     private Index create(final String name, final boolean shouldOpen) throws Exception {

@@ -418,7 +418,7 @@ public final class IndexManager implements Managed {
     }
 
     private Path indexRootPath(final Path name) {
-        final Path result = rootDir.resolve(name);
+        final Path result = rootDir.resolve(name).normalize();
         if (result.startsWith(rootDir)) {
             return result;
         }
