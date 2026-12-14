@@ -66,6 +66,21 @@ Resharding Configuration
              [reshard]
              replication_batch_size = 500
 
+    .. config:option:: move_file_copy :: Copy files directly when moving shards
+
+        Use faster direct file copies for the first phase of a shard ``move`` job::
+
+             [reshard]
+             move_file_copy = true
+
+    .. config:option:: move_file_copy_rate_limit :: File copy rate limit
+
+        Max rate (bytes/sec) to use for shard ``move`` file copies. ``0`` means
+        unlimited::
+
+             [reshard]
+             move_file_copy_rate_limit = 67108864
+
     .. config:option:: update_shard_map_timeout_sec :: Shard map update waiting time
 
         How many seconds to wait for the shard map update operation to

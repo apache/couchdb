@@ -386,6 +386,7 @@ initial_copy_impl(#job{type = move, source = Source, target = [Target]} = Job) -
     couch_log:notice(LogMsg1, [?MODULE, shardsstr(Source, [Target])]),
     check_source_exists(Source, initial_copy),
     check_target_not_in_shard_map(Job),
+    ok = copy_files(Job),
     ok = mem3_reshard_move:create_target(Target),
     BatchSize = replication_batch_size(),
     Timeout = config:get_integer("rexi", "shard_split_timeout_msec", ?DEFAULT_REXI_TIMEOUT),
@@ -424,6 +425,24 @@ initial_copy_impl(#job{source = Source, target = Targets0} = Job) ->
             LogArgs3 = [?MODULE, shardsstr(Source, Targets0), Error],
             couch_log:notice(LogMsg3, LogArgs3),
             exit({error, Error})
+    end.
+
+copy_files(#job{source = Source, target = [Target]}) ->
+    Enabled = config:get_boolean("reshard", "move_file_copy", true),
+    case Enabled andalso not mem3_reshard_move:shard_exists(Target) of
+        true ->
+            case mem3_reshard_filecopy:copy(Source, Target) of
+                {ok, Files} ->
+                    Bytes = lists:sum([Size || {_, Size} <- Files]),
+                    LogMsg1 = "~p initial_copy (move) of ~s copied ~p files, ~p bytes",
+                    LogArgs1 = [?MODULE, shardsstr(Source, [Target]), length(Files), Bytes],
+                    couch_log:notice(LogMsg1, LogArgs1);
+                not_supported ->
+                    LogMsg2 = "~p initial_copy (move) of ~s can't copy files, replicating",
+                    couch_log:notice(LogMsg2, [?MODULE, shardsstr(Source, [Target])])
+            end;
+        false ->
+            ok
     end.
 
 topoff(#job{} = Job) ->
@@ -713,7 +732,10 @@ reset_target(#job{type = move, source = Source, target = [Target]} = Job) ->
             LogMsg2 = "~p : ~p resetting ~p target on ~p",
             couch_log:warning(LogMsg2, [?MODULE, jobfmt(Job), Name, Node]),
             % A target left behind is reused by the next job
-            try mem3_reshard_move:delete_target(Target) of
+            try
+                ok = mem3_reshard_filecopy:cleanup(Target),
+                mem3_reshard_move:delete_target(Target)
+            of
                 ok -> ok;
                 not_found -> ok
             catch

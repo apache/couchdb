@@ -285,7 +285,7 @@ compare_epochs(SourceEpochs, TargetEpochs) ->
 
 compare_rev_epochs([{Node, Seq} | SourceRest], [{Node, Seq} | TargetRest]) ->
     % Common history, fast-forward
-    compare_epochs(SourceRest, TargetRest);
+    compare_rev_epochs(SourceRest, TargetRest);
 compare_rev_epochs([], [{_, TargetSeq} | _]) ->
     % Source has not moved, start from seq just before the target took over
     TargetSeq - 1;
@@ -441,6 +441,16 @@ filter_history_data() ->
         ?ENTRY(10, 9),
         ?ENTRY(2, 3)
     ].
+
+compare_epochs_test() ->
+    % Target is copy of the source
+    ?assertEqual(9, compare_epochs([{a, 0}], [{b, 10}, {a, 0}])),
+    % Same after an earlier move of the source
+    ?assertEqual(19, compare_epochs([{b, 10}, {a, 0}], [{c, 20}, {b, 10}, {a, 0}])),
+    % Source copy of the target
+    ?assertEqual(20, compare_epochs([{c, 20}, {b, 10}, {a, 0}], [{b, 10}, {a, 0}])),
+    % Both(!) copies of some third file
+    ?assertEqual(19, compare_epochs([{c, 20}, {a, 0}], [{b, 30}, {a, 0}])).
 
 filter_history_remove_none_test() ->
     ?assertEqual(filter_history(20, 20, filter_history_data()), [
