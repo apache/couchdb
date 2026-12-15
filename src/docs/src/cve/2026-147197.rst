@@ -1,0 +1,47 @@
+.. Licensed under the Apache License, Version 2.0 (the "License"); you may not
+.. use this file except in compliance with the License. You may obtain a copy of
+.. the License at
+..
+..   http://www.apache.org/licenses/LICENSE-2.0
+..
+.. Unless required by applicable law or agreed to in writing, software
+.. distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+.. WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+.. License for the specific language governing permissions and limitations under
+.. the License.
+
+.. _cve/2026-147197:
+
+===========================================================================
+CVE-2026-147197: |longtitle|
+===========================================================================
+
+.. |longtitle| replace:: Authenticated blind SSRF via POST ``/_replicate``
+
+:Date: 15.12.2026
+
+:Affected: 3.5.3 and below
+
+:Severity: Moderate
+
+:Vendor: The Apache Software Foundation
+
+Description
+===========
+
+The ``/_replicate`` endpoint is designed to set up replications between
+arbitrary CouchDB peers. There is no way to validate that a provided peer is
+actually a CouchDB instance. As such, an authenticated, but non-admin user can
+use the ``_replicate`` API to make HTTP requests to arbitrary targets and thus
+do a limited form of network scanning from the point of view of the CouchDB
+instance.
+
+Mitigation
+==========
+
+The ``/_replicate`` endpoint is now admin-only.
+
+Workarounds
+===========
+
+A proxy could reject (non-admin) requests to ``/_replicate``.

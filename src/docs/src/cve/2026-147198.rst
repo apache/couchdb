@@ -1,0 +1,56 @@
+.. Licensed under the Apache License, Version 2.0 (the "License"); you may not
+.. use this file except in compliance with the License. You may obtain a copy of
+.. the License at
+..
+..   http://www.apache.org/licenses/LICENSE-2.0
+..
+.. Unless required by applicable law or agreed to in writing, software
+.. distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+.. WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+.. License for the specific language governing permissions and limitations under
+.. the License.
+
+.. _cve/2026-147198:
+
+===========================================================================
+CVE-2026-147198: |longtitle|
+===========================================================================
+
+.. |longtitle| replace:: Authenticated configuration denylist bypass via the
+    log file leads to OS command execution
+
+:Date: 15.12.2026
+
+:Affected: 3.5.3 and below
+
+:Severity: Important
+
+:Vendor: The Apache Software Foundation
+
+Description
+===========
+
+A CouchDB server admin could configure CouchDB logging to log to a file that
+CouchDB uses for reading configuration settings. The admin then further can
+cause a log message to be written to that file that is a valid config section
+and reload that configuration into a running CouchDB process. This in turn
+allows setting of configuration sections that are normally blocked from being
+available to CouchDB server admins. These in turn allow the arbitrary execution
+of operating system commands, giving CouchDB server admins the access of a
+system admin under the ``couchdb`` user.
+
+Mitigation
+==========
+
+Multiple mitigations have been put in place:
+
+1. Log files now have to end in ``.log`` so they can’t be picked up by the
+configuration system, which only parses ``.ini`` files.
+
+2. The logging system now escapes arbitrary log values so valid config values
+can no longer be written to the log.
+
+Workarounds
+===========
+
+None.

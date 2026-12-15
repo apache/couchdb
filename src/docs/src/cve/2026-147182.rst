@@ -1,0 +1,51 @@
+.. Licensed under the Apache License, Version 2.0 (the "License"); you may not
+.. use this file except in compliance with the License. You may obtain a copy of
+.. the License at
+..
+..   http://www.apache.org/licenses/LICENSE-2.0
+..
+.. Unless required by applicable law or agreed to in writing, software
+.. distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+.. WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+.. License for the specific language governing permissions and limitations under
+.. the License.
+
+.. _cve/2026-147182:
+
+===========================================================================
+CVE-2026-147182: |longtitle|
+===========================================================================
+
+.. |longtitle| replace:: Potential Credential and Document Disclosure
+
+:Date: 15.12.2026
+
+:Affected: 3.5.3 and below
+
+:Severity: Low
+
+:Vendor: The Apache Software Foundation
+
+Description
+===========
+
+CouchDB allows the setting of its ``bind_address`` to the string ``any``.
+CouchDB <= 3.5.3 includes a hack that was designed to help migration from
+versions 1.x to 2.x where 2.x required full URLs for replication sources and
+targets where 1.x would allow just database names and implying the use of the
+local server. The feature reads the ``bind_address`` value and constructs a full
+URL if only database names are provided as replication source and target.
+
+This allows someone with control over DNS to redirect the resolution target of
+the ``any`` domain and thus cause CouchDB to replicate data to an untrusted
+target.
+
+Mitigation
+==========
+
+The compatibility feature has been removed in its entirety.
+
+Workarounds
+===========
+
+Do not use a ``bind_address`` of ``any``.

@@ -1,0 +1,47 @@
+.. Licensed under the Apache License, Version 2.0 (the "License"); you may not
+.. use this file except in compliance with the License. You may obtain a copy of
+.. the License at
+..
+..   http://www.apache.org/licenses/LICENSE-2.0
+..
+.. Unless required by applicable law or agreed to in writing, software
+.. distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+.. WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+.. License for the specific language governing permissions and limitations under
+.. the License.
+
+.. _cve/2026-147194:
+
+===========================================================================
+CVE-2026-147194: |longtitle|
+===========================================================================
+
+.. |longtitle| replace:: Replicator member become owner of other member’s
+    replication job document
+
+:Date: 15.12.2026
+
+:Affected: 3.5.3 and below
+
+:Severity: Important
+
+:Vendor: The Apache Software Foundation
+
+Description
+===========
+
+By using bulk document writes with ``new_edits: false``, an attacker can take
+over ownership of an existing replication job, causing a denial of service for
+the original owner.
+
+Mitigation
+==========
+
+The document update logic for the ``_replicator`` database rejects unauthorized
+document writes with ``new_edits: false``.
+
+Workarounds
+===========
+
+A proxy could reject requests to ``_replicator`` that include the option
+``new_edits: false``.
