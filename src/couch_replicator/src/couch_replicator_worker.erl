@@ -337,6 +337,8 @@ queue_fetch_loop(#fetch_st{} = St) ->
 %
 bulk_get(false, _Source, _IdRevs, _Parent, #fetch_stats{} = St) ->
     {#{}, St};
+bulk_get(true, _Source, IdRevs, _Parent, #fetch_stats{} = St) when map_size(IdRevs) =:= 0 ->
+    {#{}, St};
 bulk_get(true, Source, IdRevs, Parent, #fetch_stats{} = St) ->
     NowSec = erlang:monotonic_time(second),
     case attempt_bulk_get(St, NowSec) of
@@ -799,5 +801,10 @@ update_bulk_get_ratio_test() ->
     % 0 attempts doesn't crash with a division by 0
     ZeroAttempts = Update(Init, 0, 0),
     ?assertEqual(0.0, ZeroAttempts#fetch_stats.ratio).
+
+bulk_get_nothing_to_fetch_test() ->
+    St = #fetch_stats{ratio = 0.25, tsec = erlang:monotonic_time(second)},
+    Source = #httpdb{url = "http://127.0.0.1:1/db/"},
+    ?assertEqual({#{}, St}, bulk_get(true, Source, #{}, self(), St)).
 
 -endif.
