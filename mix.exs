@@ -88,12 +88,12 @@ defmodule CouchDBTest.Mixfile do
       {:credo, "== 1.7.19", only: [:dev, :test, :integration], runtime: false}
     ]
 
-    extra_deps = [:b64url, :jiffy, :jwtf, :meck, :mochiweb]
+    extra_deps = [:jwtf, :meck, :mochiweb]
     deps2 = Enum.map(extra_deps, &{&1, path: path(&1)})
 
     deps_list = deps1 ++ deps2
 
-    [:config, :couch, :fabric, :gun, :cowlib]
+    [:b64url, :config, :couch, :fabric, :gun, :cowlib, :jiffy]
     |> Enum.map(&path("#{&1}/ebin"))
     |> Enum.map(&String.to_charlist/1)
     |> Enum.each(&:code.add_patha/1)
