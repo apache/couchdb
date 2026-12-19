@@ -269,21 +269,17 @@ meta = [
   //    gnu_make_eunit_opts: "${DEFAULT_GNU_MAKE_EUNIT_OPTS}"
   //  ],
 
-   // Disable temporarily until we fix an issue with pc port compiler on otp 28
-   // mix test builds jiffy and b64url with rebar3+pc, v1.15.0 that needs the win32 fix
-   // that we fixed in our rebar2 clone
-   ///
-   // 'win2022': [
-   //   name: 'Windows 2022',
-   //   spidermonkey_vsn: '128',
-   //   with_nouveau: true,
-   //   with_clouseau: true,
-   //   //Usually set via https://github.com/apache/couchdb-glazier/blob/main/bin/shell.ps1
-   //   //clouseau_java_home: /C:\tools\zulu21.46.19-ca-jdk21.0.9-win_x64/,
-   //   quickjs_test262: false,
-   //   node_label: 'win',
-   //   gnu_make_eunit_opts: "-j3 --output-sync=target"
-   // ]
+    'win2022': [
+     name: 'Windows 2022',
+     spidermonkey_vsn: '128',
+     with_nouveau: true,
+     with_clouseau: true,
+     //Usually set via https://github.com/apache/couchdb-glazier/blob/main/bin/shell.ps1
+     //clouseau_java_home: /C:\tools\zulu21.46.19-ca-jdk21.0.9-win_x64/,
+     quickjs_test262: false,
+     node_label: 'win',
+     gnu_make_eunit_opts: "-j3 --output-sync=target"
+   ]
 ]
 
 containerClouseauConfig = '''logger: {
