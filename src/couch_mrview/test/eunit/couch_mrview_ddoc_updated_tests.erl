@@ -78,7 +78,8 @@ ddoc_update_test_() ->
                 fun setup/0,
                 fun teardown/1,
                 [
-                    fun check_indexing_stops_on_ddoc_change/1
+                    fun check_indexing_stops_on_ddoc_change/1,
+                    fun check_index_stops_on_deleted_event/1
                 ]
             }
         }
@@ -139,6 +140,21 @@ check_indexing_stops_on_ddoc_change(Db) ->
         ?assertEqual(0, length(IndexesAfter)),
         AliveAfter = lists:filter(fun is_process_alive/1, IndexesBefore),
         ?assertEqual(0, length(AliveAfter))
+    end).
+
+check_index_stops_on_deleted_event(Db) ->
+    ?_test(begin
+        DbName = couch_db:name(Db),
+        [Pid] = get_indexes_by_ddoc(DbName, ~"_design/bar", 1),
+        Ref = monitor(process, Pid),
+        % Shard split and move jobs send this while the source is still open
+        couch_event:notify(DbName, deleted),
+        Reason =
+            receive
+                {'DOWN', Ref, process, Pid, R} -> R
+            after ?TIMEOUT -> timeout
+            end,
+        ?assertEqual({shutdown, deleted}, Reason)
     end).
 
 get_indexes_by_ddoc(DbName0, DDocID, N) ->
