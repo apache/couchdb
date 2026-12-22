@@ -109,6 +109,9 @@ terminate(Reason0, State) ->
         {shutdown, ddoc_updated} ->
             Mod:shutdown(IdxState),
             Reason = ddoc_updated;
+        {shutdown, deleted} ->
+            % Mod:delete/1 closed the index
+            Reason = deleted;
         _ ->
             Mod:close(IdxState),
             Reason = Reason0
@@ -269,7 +272,7 @@ handle_cast(stop, State) ->
 handle_cast(delete, State) ->
     #st{mod = Mod, idx_state = IdxState} = State,
     ok = Mod:delete(IdxState),
-    {stop, normal, State};
+    {stop, {shutdown, deleted}, State};
 handle_cast({ddoc_updated, DDocResult}, State) ->
     #st{mod = Mod, idx_state = IdxState} = State,
     Shutdown =
