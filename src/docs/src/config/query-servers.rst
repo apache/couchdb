@@ -253,6 +253,11 @@ CouchDB's search subsystem can be configured via the ``dreyfus`` configuration s
         this config setting is not defined, CouchDB will use the value of ``max_limit``
         instead. If neither is defined, the default is ``2000``.
 
+    .. config:option:: index_snapshots :: Copy search indexes when moving shards
+
+        Set to ``false`` to build search indexes on the target of a shard move instead
+        of copying them from a Clouseau snapshot. Defaults to ``true``.
+
 Nouveau
 =======
 

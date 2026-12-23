@@ -22,6 +22,7 @@
 -export([delete/2, update/3, cleanup/1, cleanup/2, rename/1]).
 -export([analyze/2, version/0, disk_size/1]).
 -export([set_purge_seq/2, get_purge_seq/1, get_root_dir/0]).
+-export([can_snapshot/0, create_snapshot/2]).
 -export([connected/0]).
 -export([check_service/1, check_service/2, check_services/0, check_services/1]).
 
@@ -84,6 +85,24 @@ disk_size(Path) ->
 
 get_root_dir() ->
     rpc({main, clouseau()}, {get_root_dir}).
+
+%% Clouseau 2.x can't handle get_root_dir and create_snapshot calls from Erlang
+-spec can_snapshot() -> boolean().
+
+can_snapshot() ->
+    Enabled = config:get_boolean("dreyfus", "index_snapshots", true),
+    case Enabled andalso version() of
+        {ok, <<"2.", _/binary>>} -> false;
+        {ok, _} -> true;
+        {error, _} -> false;
+        false -> false
+    end.
+
+%% Hard-link files from last index commit to new dir
+-spec create_snapshot(Path :: shard(), SnapshotDir :: path()) -> ok | error().
+
+create_snapshot(Path, SnapshotDir) ->
+    rpc({main, clouseau()}, {create_snapshot, Path, SnapshotDir}).
 
 %% not used ???
 -spec await(Ref :: indexer_pid(), MinSeq :: commit_seq()) ->

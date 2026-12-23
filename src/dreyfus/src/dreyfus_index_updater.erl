@@ -176,13 +176,21 @@ get_index_purge_seq(Db, CheckpointPSeq, ClouseauPSeq, DDocId, IndexName) when
             % The default state is they both match
             CheckpointPSeq;
         CheckpointPSeq > ClouseauPSeq ->
-            % Somehow index fell behind. We should reset the index but don't really
-            % have a facility for it, so log an error instead. We still can only fold
-            % purges start from checkpoint sequence and higher (and not lower).
-            DbName = couch_db:name(Db),
-            Msg = "~p : index pseq:~p is behind the checkpoint pseq:~p db:~p ddoc:~p index:~p",
-            couch_log:error(Msg, [?MODULE, ClouseauPSeq, CheckpointPSeq, DbName, DDocId, IndexName]),
-            CheckpointPSeq;
+            % Index is behind maybe a shard move copied the index
+            % before the db. Do the purges the index may have missed.
+            case ClouseauPSeq >= couch_db:get_oldest_purge_seq(Db) - 1 of
+                true ->
+                    ClouseauPSeq;
+                false ->
+                    % Db doesn't have all the purges. View indexes may reset
+                    % but we don't do that for search. So we log an error and
+                    % start from the checkpoint.
+                    DbName = couch_db:name(Db),
+                    Msg = "~p : index pseq:~p behind checkpoint pseq:~p db:~p ddoc:~p index:~p",
+                    Args = [?MODULE, ClouseauPSeq, CheckpointPSeq, DbName, DDocId, IndexName],
+                    couch_log:error(Msg, Args),
+                    CheckpointPSeq
+            end;
         CheckpointPSeq < ClouseauPSeq ->
             % Somehow the checkpoint fell behind. Perhaps someone manually
             % manipulated checkpoint docs, or the the system crashed right

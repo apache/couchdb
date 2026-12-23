@@ -25,9 +25,11 @@
 -export([
     receiver_start/2,
     receiver_init/2,
+    search_dir/1,
     cleanup_rpc/1
 ]).
 
+-include_lib("kernel/include/file.hrl").
 -include_lib("couch/include/couch_db.hrl").
 -include_lib("mem3/include/mem3.hrl").
 
@@ -41,9 +43,10 @@
 
 % Do the copy. Return the files sent + their sizes
 -spec copy(#shard{}, #shard{}) ->
-    {ok, [{db | {view, binary()}, non_neg_integer()}]} | not_supported.
-copy(#shard{name = SrcName}, #shard{name = TgtName, node = TgtNode}) ->
-    case source_files(SrcName) of
+    {ok, [{db | {view, binary()} | {search, string(), string()}, non_neg_integer()}]}
+    | not_supported.
+copy(#shard{name = SrcName}, #shard{name = TgtName, node = TgtNode} = Tgt) ->
+    case source_files(SrcName, Tgt) of
         not_supported ->
             not_supported;
         Files ->
@@ -69,21 +72,80 @@ cleanup(#shard{name = Name, node = Node}) ->
 
 % Sender
 
-source_files(Name) ->
+source_files(Name, Tgt) ->
     couch_util:with_db(Name, fun(Db) ->
         case couch_db_engine:get_engine(Db) of
             couch_bt_engine ->
                 ok = delete_own_checkpoint(Db),
+                DbPath = couch_db:get_filepath(Db),
                 Sigs = lists:sort(maps:keys(couch_mrview_util:get_signatures(Db))),
-                % TODO: add search and nouveau indexes snapshots here too
+                % TODO: add nouveau index snapshots here too
                 Views = [{{view, Sig}, view_path(Name, Sig)} || Sig <- Sigs],
-                Views ++ [{db, couch_db:get_filepath(Db)}];
+                search_files(Name, DbPath, Tgt) ++ Views ++ [{db, DbPath}];
             _ ->
                 % We don't really have other engines in play but since we have
                 % the abstraction in place, we'll play along.
                 not_supported
         end
     end).
+
+% Try to copy search indexes from snapshot. It's ok if we can't, we'll rebuild
+% them on the target so don't fail the job.
+search_files(Name, DbPath, #shard{name = TgtName, node = TgtNode}) ->
+    try
+        {ok, DDocs} = mem3_reshard_index:design_docs(Name),
+        case maps:keys(dreyfus_util:get_signatures_from_ddocs(Name, DDocs)) of
+            [] ->
+                [];
+            Sigs ->
+                {ok, TgtDir} = rpc:call(TgtNode, ?MODULE, search_dir, [TgtName], ?TIMEOUT_MSEC),
+                {ok, Dir} = search_dir(Name),
+                cleanup_search_on_exit(Name),
+                [
+                    {{search, filename:join(TgtDir, Sig), File}, Path}
+                 || Sig <- lists:map(fun binary_to_list/1, lists:sort(Sigs)),
+                    {File, Path} <- search_snapshot(Name, Sig, DbPath, filename:join(Dir, Sig))
+                ]
+        end
+    catch
+        Tag:Error ->
+            LogMsg = "~p can't copy search indexes of ~s : ~p:~p",
+            couch_log:warning(LogMsg, [?MODULE, Name, Tag, Error]),
+            []
+    end.
+
+search_snapshot(Name, Sig, DbPath, IndexDir) ->
+    Dir = IndexDir ++ ?TMP_SUFFIX,
+    file:del_dir_r(Dir),
+    IndexPath = iolist_to_binary([Name, "/", Sig]),
+    % As a sanity check see if we're on the same host and same owner
+    SameUid = same_owner(DbPath, IndexDir),
+    Dir1 = unicode:characters_to_binary(Dir),
+    case SameUid andalso clouseau_rpc:create_snapshot(IndexPath, Dir1) of
+        ok ->
+            {ok, Files} = file:list_dir(Dir),
+            [{File, filename:join(Dir, File)} || File <- Files];
+        Else ->
+            LogMsg = "~p can't do search index snapshot of ~s : ~p",
+            couch_log:notice(LogMsg, [?MODULE, IndexPath, Else]),
+            []
+    end.
+
+same_owner(Path1, Path2) ->
+    case {file:read_file_info(Path1), file:read_file_info(Path2)} of
+        {{ok, #file_info{uid = Uid}}, {ok, #file_info{uid = Uid}}} -> true;
+        _ -> false
+    end.
+
+% Where Clouseau keeps the search indexes of a shard
+search_dir(Name) ->
+    case clouseau_rpc:can_snapshot() andalso clouseau_rpc:get_root_dir() of
+        {ok, Root} ->
+            Root1 = unicode:characters_to_list(Root),
+            {ok, filename:join(Root1, binary_to_list(Name))};
+        _ ->
+            not_available
+    end.
 
 % If we move the shard and catch it up we'll have a checkpoint between the two
 % copies of this uuid. We don't want it to look like a checkpoint between these
@@ -121,7 +183,7 @@ send_file(Pid, Ref, {Key, Path}, When) ->
             after
                 file:close(Fd)
             end;
-        {error, enoent} when Key =/= db ->
+        {error, enoent} when element(1, Key) =:= view ->
             % View was not built yet
             {[], When};
         {error, Reason} ->
@@ -192,8 +254,12 @@ call(Pid, Ref, Msg) ->
 
 receiver_start(Name, Sender) when is_binary(Name), is_pid(Sender) ->
     case couch_server:exists(Name) of
-        true -> {error, target_exists};
-        false -> {ok, spawn(?MODULE, receiver_init, [Name, Sender])}
+        true ->
+            {error, target_exists};
+        false ->
+            % We don't resume index copies, re-copy them from scratch on retry
+            with_search_dir(Name, fun file:del_dir_r/1),
+            {ok, spawn(?MODULE, receiver_init, [Name, Sender])}
     end.
 
 receiver_init(Name, Sender) ->
@@ -216,10 +282,9 @@ receiver_init(Name, Sender) ->
 recv_loop(#{name := Name, sender := Sender, ref := Ref, file := File, done := Done} = St) ->
     receive
         {Tag, Sender, {open, Key}} when File =:= undefined ->
-            Final = final_path(Name, Key),
-            Tmp = Final ++ ?TMP_SUFFIX,
-            ok = filelib:ensure_dir(Tmp),
-            {ok, Fd} = file:open(Tmp, [write, raw, binary]),
+            {Path, Tmp, Final} = paths(Name, Key),
+            ok = filelib:ensure_dir(Path),
+            {ok, Fd} = file:open(Path, [write, raw, binary]),
             Sender ! {Tag, {reply, ok}},
             recv_loop(St#{file := {Fd, Tmp, Final, 0, ~""}});
         {Tag, Sender, {chunk, Bin}} when File =/= undefined ->
@@ -243,7 +308,7 @@ recv_loop(#{name := Name, sender := Sender, ref := Ref, file := File, done := Do
         {Tag, Sender, commit} when File =:= undefined ->
             lists:foreach(
                 fun({Tmp, Final}) -> ok = file:rename(Tmp, Final) end,
-                lists:reverse(Done)
+                lists:uniq(lists:reverse(Done))
             ),
             Sender ! {Tag, {reply, ok}};
         {'DOWN', Ref, process, Sender, _} ->
@@ -255,7 +320,40 @@ cleanup_rpc(Name) when is_binary(Name) ->
     ViewDir = couch_index_util:index_dir(mrview, Name),
     ViewTmps = filelib:wildcard(filename:join(ViewDir, "*.view" ++ ?TMP_SUFFIX)),
     lists:foreach(fun(Path) -> file:delete(Path) end, [DbTmp | ViewTmps]),
+    cleanup_search(Name).
+
+% We have to remove snapshot to avoid wasting disk space. If a worker of a job
+% is killed, it can't clean up so we do it for them.
+cleanup_search_on_exit(Name) ->
+    Pid = self(),
+    spawn(fun() ->
+        Ref = monitor(process, Pid),
+        receive
+            {'DOWN', Ref, process, Pid, _} -> cleanup_search(Name)
+        end
+    end).
+
+cleanup_search(Name) ->
+    with_search_dir(Name, fun(Dir) ->
+        Tmps = filelib:wildcard(filename:join(Dir, "*" ++ ?TMP_SUFFIX)),
+        lists:foreach(fun(Path) -> file:del_dir_r(Path) end, Tmps)
+    end).
+
+with_search_dir(Name, Fun) ->
+    case search_dir(Name) of
+        {ok, Dir} -> Fun(Dir);
+        not_available -> ok
+    end,
     ok.
+
+% Search index is a directory so we rename it as a whole
+paths(_Name, {search, Dir, File}) ->
+    Tmp = Dir ++ ?TMP_SUFFIX,
+    {filename:join(Tmp, File), Tmp, Dir};
+paths(Name, Key) ->
+    Final = final_path(Name, Key),
+    Tmp = Final ++ ?TMP_SUFFIX,
+    {Tmp, Tmp, Final}.
 
 final_path(Name, db) ->
     {ok, Path} = couch_server:get_engine_path(Name, couch_bt_engine),
