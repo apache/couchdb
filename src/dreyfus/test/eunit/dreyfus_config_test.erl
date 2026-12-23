@@ -18,10 +18,11 @@ start() ->
     test_util:start_couch([dreyfus]).
 
 setup() ->
-    ok.
+    meck:new(ioq, [passthrough]).
 
 teardown(_) ->
-    ok.
+    config:delete("dreyfus", "index_snapshots", false),
+    meck:unload().
 
 dreyfus_config_test_() ->
     {
@@ -36,7 +37,8 @@ dreyfus_config_test_() ->
                 fun teardown/1,
                 [
                     fun check_black_list/0,
-                    fun check_delete_from_blacklist/0
+                    fun check_delete_from_blacklist/0,
+                    fun check_index_snapshots_can_be_disabled/0
                 ]
             }
         }
@@ -69,3 +71,11 @@ check_delete_from_blacklist() ->
     dreyfus_test_util:wait_config_change(Index2, "true"),
     ?assertEqual(undefined, dreyfus_config:get(Index)),
     ?assertEqual("true", dreyfus_config:get(Index2)).
+
+check_index_snapshots_can_be_disabled() ->
+    meck:expect(ioq, call_search, fun(_, version, _) -> {ok, ~"3.3.0"} end),
+    ?assert(clouseau_rpc:can_snapshot()),
+    ok = config:set("dreyfus", "index_snapshots", "false", false),
+    ?assertNot(clouseau_rpc:can_snapshot()),
+    % Clouseau is not called when snapshots are off
+    ?assertEqual(1, meck:num_calls(ioq, call_search, '_')).

@@ -55,6 +55,8 @@ mem3_reshard_filecopy_test_() ->
                     ?TDEF_FE(t_cp_without_views, ?TIMEOUT),
                     ?TDEF_FE(t_cp_db_and_view, ?TIMEOUT),
                     ?TDEF_FE(t_cp_with_unbuilt_view, ?TIMEOUT),
+                    ?TDEF_FE(t_cp_search_index, ?TIMEOUT),
+                    ?TDEF_FE(t_cp_without_clouseau, ?TIMEOUT),
                     ?TDEF_FE(t_target_exists, ?TIMEOUT),
                     ?TDEF_FE(t_own_checkpoint_is_not_copied, ?TIMEOUT),
                     ?TDEF_FE(t_rate_limit, ?TIMEOUT),
@@ -109,6 +111,43 @@ t_cp_with_unbuilt_view({DbName, Src, Tgt}) ->
     ?assertMatch({ok, [{db, _}]}, mem3_reshard_filecopy:copy(Src, Tgt)),
     ?assertEqual([], view_files(TgtName)),
     ?assertMatch(#{doc_count := 11}, db_info(TgtName)).
+
+t_cp_search_index({DbName, Src, Tgt}) ->
+    #shard{name = SrcName} = Src,
+    #shard{name = TgtName} = Tgt,
+    Root = mock_clouseau(),
+    % The third index is not built
+    [Sig1, Sig2, _] = add_search(DbName, [~"i1", ~"i2", ~"i3"]),
+    Files = [{"_0.cfs", ~"docs"}, {"segments_1", ~"one"}],
+    write_files(filename:join([Root, SrcName, Sig1]), Files),
+    write_files(filename:join([Root, SrcName, Sig2]), Files),
+    % Let's pretend an older copy left these around. They shouldn't end up in
+    % the new index
+    write_files(filename:join([Root, TgtName, Sig1]), [{"segments_9", ~"old"}]),
+    write_files(filename:join([Root, TgtName, "0123"]), [{"segments_9", ~"old"}]),
+
+    {ok, Sent} = with_proc(fun() -> mem3_reshard_filecopy:copy(Src, Tgt) end),
+    ?assertMatch([{{search, _, _}, _}, _, _, {{search, _, _}, _}, {db, _}], Sent),
+    Expect = lists:sort([{filename:join(S, F), B} || S <- [Sig1, Sig2], {F, B} <- Files]),
+    ?assertEqual(Expect, read_files(filename:join(Root, TgtName))),
+    % We should be cleaning up after ourselves
+    SrcDir = filename:join(Root, binary_to_list(SrcName)),
+    WaitFun = fun() ->
+        case filelib:wildcard("*" ++ ?TMP, SrcDir) of
+            [] -> ok;
+            _ -> wait
+        end
+    end,
+    ?assertEqual(ok, test_util:wait(WaitFun)),
+    ?assertEqual(Expect, read_files(list_to_binary(SrcDir))),
+    ?assertMatch(#{doc_count := 1}, db_info(TgtName)),
+    ok = file:del_dir_r(Root).
+
+t_cp_without_clouseau({DbName, Src, Tgt}) ->
+    add_search(DbName, [~"i1"]),
+    #shard{name = TgtName} = Tgt,
+    ?assertMatch({ok, [{db, _}]}, mem3_reshard_filecopy:copy(Src, Tgt)),
+    ?assertMatch(#{doc_count := 1}, db_info(TgtName)).
 
 t_target_exists({DbName, Src, Tgt}) ->
     % Don't overwrite or mess with an existing target by default
@@ -279,6 +318,43 @@ add_view(DbName) ->
     {ok, _} = with_proc(fun() -> fabric:update_doc(DbName, DDoc, [?ADMIN_CTX]) end),
     view_count(DbName),
     ok.
+
+add_search(DbName, Names) ->
+    Fun = fun(Name) -> <<"function(doc) { index('", Name/binary, "', doc.v); }">> end,
+    Indexes = {[{Name, {[{~"index", Fun(Name)}]}} || Name <- Names]},
+    DDoc = #doc{id = ?DDOC, body = {[{~"indexes", Indexes}]}},
+    {ok, _} = with_proc(fun() -> fabric:update_doc(DbName, DDoc, [?ADMIN_CTX]) end),
+    Sigs = maps:keys(dreyfus_util:get_signatures_from_ddocs(DbName, [DDoc])),
+    lists:sort([binary_to_list(Sig) || Sig <- Sigs]).
+
+% Set up clouseau in a tmp location
+mock_clouseau() ->
+    Root = ?tempfile(),
+    meck:new(clouseau_rpc, [passthrough]),
+    meck:expect(clouseau_rpc, can_snapshot, 0, true),
+    meck:expect(clouseau_rpc, get_root_dir, 0, {ok, ?l2b(Root)}),
+    meck:expect(clouseau_rpc, create_snapshot, fun(Path, Dir) ->
+        Index = filename:join(Root, Path),
+        ok = file:make_dir(Dir),
+        {ok, Names} = file:list_dir(Index),
+        [ok = file:make_link(filename:join(Index, N), filename:join(Dir, N)) || N <- Names],
+        ok
+    end),
+    Root.
+
+write_files(Dir, Files) ->
+    ok = filelib:ensure_path(Dir),
+    [ok = file:write_file(filename:join(Dir, Name), Bin) || {Name, Bin} <- Files].
+
+read_files(Dir) ->
+    Paths = filelib:wildcard("*/*", binary_to_list(Dir)),
+    [
+        begin
+            {ok, Bin} = file:read_file(filename:join(Dir, Path)),
+            {Path, Bin}
+        end
+     || Path <- lists:sort(Paths)
+    ].
 
 view_count(DbName) ->
     {ok, Rows} = with_proc(fun() -> fabric:query_view(DbName, ~"d", ~"v") end),
