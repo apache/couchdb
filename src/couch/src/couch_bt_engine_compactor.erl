@@ -189,7 +189,7 @@ copy_purge_info(#comp_st{} = CompSt) ->
     BufferSize = config:get_integer(
         "database_compaction", "doc_buffer_size", 524288
     ),
-    CheckpointAfter = config:get(
+    CheckpointAfter = config:get_integer(
         "database_compaction", "checkpoint_after", BufferSize * 10
     ),
 

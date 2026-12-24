@@ -27,6 +27,8 @@ setup() ->
 
 teardown(DbName) when is_binary(DbName) ->
     meck:unload(),
+    config:delete("database_compaction", "doc_buffer_size", false),
+    config:delete("database_compaction", "checkpoint_after", false),
     couch_server:delete(DbName, [?ADMIN_CTX]),
     ok.
 
@@ -42,7 +44,8 @@ basic_compaction_test_() ->
             [
                 fun compaction_resume/1,
                 fun is_compacting_works/1,
-                fun preserve_purges_without_all_checkpoints/1
+                fun preserve_purges_without_all_checkpoints/1,
+                fun purge_copy_uses_checkpoint_after/1
             ]
         }
     }.
@@ -92,6 +95,27 @@ preserve_purges_without_all_checkpoints(DbName) ->
         ?assert(meck:called(mem3_rep, have_all_purge_checkpoints, 1)),
         ?assertEqual({1, 3, 3}, purge_info_stats(DbName)),
         meck:unload(mem3_rep)
+    end).
+
+purge_copy_uses_checkpoint_after(DbName) ->
+    ?_test(begin
+        config:set("database_compaction", "doc_buffer_size", "1", false),
+        config:set("database_compaction", "checkpoint_after", "1", false),
+        purge_docs(DbName),
+        TestPid = self(),
+        meck:new(couch_file, [passthrough]),
+        meck:new(couch_bt_engine_compactor_ev, [passthrough]),
+        meck:expect(couch_bt_engine_compactor_ev, event, fun
+            (purge_done) ->
+                TestPid ! {headers, meck:num_calls(couch_file, write_header, 2, self())};
+            (_) ->
+                ok
+        end),
+        compact_db(DbName),
+        % Each of the 3 purges writes a header to both the data and the meta file
+        receive
+            {headers, Count} -> ?assertEqual(6, Count)
+        end
     end).
 
 purge_docs(DbName) ->
