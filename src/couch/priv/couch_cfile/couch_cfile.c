@@ -21,6 +21,10 @@
 
 #ifdef COUCH_CFILE_SUPPORTED
 
+#if defined(__APPLE__) && defined(__MACH__) && !defined(__DARWIN__)
+#define __DARWIN__ 1
+#endif
+
 #include <errno.h>
 #include <limits.h>
 #include <sys/types.h>
