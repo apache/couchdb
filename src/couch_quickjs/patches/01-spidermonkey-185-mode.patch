@@ -1,6 +1,6 @@
---- quickjs-master/quickjs.c	2026-11-28 05:27:14
-+++ quickjs/quickjs.c	2026-11-28 13:00:00
-@@ -33298,10 +33298,24 @@
+--- quickjs-master/quickjs.c	2026-12-25 07:58:01.000000000 -0500
++++ quickjs/quickjs.c	2026-12-25 15:41:14.136616508 -0500
+@@ -33402,10 +33402,24 @@
      if (s->token.val == TOK_FUNCTION ||
          (token_is_pseudo_keyword(s, JS_ATOM_async) &&
           peek_token(s, TRUE) == TOK_FUNCTION)) {
