@@ -31,6 +31,7 @@
     :>header Content-Type: - :mimetype:`application/json`
 
     :code 200: Request completed successfully
+    :code 400: Invalid request
     :code 401: Unauthorized request to a protected API
     :code 403: Insufficient permissions / :ref:`Too many requests with invalid credentials<error/403>`
     :code 404: Requested database not found
