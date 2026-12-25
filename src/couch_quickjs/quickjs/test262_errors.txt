@@ -1,6 +1,13 @@
+test262/test/annexB/language/function-code/block-decl-func-skip-arguments.js:56: Test262Error: Expected SameValue(«"object"», «"function"») to be true
+test262/test/built-ins/Array/prototype/sort/precise-length-1-no-access.js:15: Test262Error: index 0 must not be read or written Expected SameValue(«2», «0») to be true
+test262/test/language/expressions/arrow-function/dflt-params-template-literal-division.js:23: SyntaxError: expecting ';'
 test262/test/language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-imported-module.js:11: SyntaxError: exported variable 'resource' does not exist
 test262/test/language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-imported-module.js:11: SyntaxError: exported variable 'resource' does not exist
+test262/test/language/statements/continue/labeled-continue-label-set-nested.js:23: SyntaxError: break/continue label not found
+test262/test/language/statements/continue/labeled-continue-label-set.js:30: SyntaxError: break/continue label not found
 test262/test/language/statements/expression/S12.4_A1.js:15: unexpected error type: Test262: This statement should not be evaluated.
+test262/test/language/statements/for/scope-body-lex-boundary-continue-outer.js:24: Test262Error: Actual [2:0, 2:0, 2:1, 2:0, 2:1, 2:2] and expected [0:0, 1:0, 1:1, 2:0, 2:1, 2:2] should have the same contents. 
+test262/test/language/statements/for/scope-body-lex-boundary-continue.js:25: Test262Error: Actual [3, 3, 3] and expected [0, 1, 2] should have the same contents. unlabelled continue
 test262/test/language/statements/using/initializer-disposed-at-end-of-imported-module.js:11: SyntaxError: exported variable 'resource' does not exist
 test262/test/staging/sm/Function/arguments-parameter-shadowing.js:14: Test262Error: Expected SameValue(«true», «false») to be true
 test262/test/staging/sm/Function/constructor-binding.js:11: Test262Error: Expected SameValue(«"function"», «"undefined"») to be true
