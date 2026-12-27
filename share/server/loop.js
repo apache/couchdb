@@ -14,6 +14,11 @@ function create_sandbox() {
   try {
     // if possible, use evalcx (not always available)
     var sandbox = evalcx('');
+    // remove things we don't use
+    ["Promise", "WeakRef", "FinalizationRegistry", "SharedArrayBuffer",
+      "Atomics", "WebAssembly"].forEach(function(name) {
+      delete sandbox[name];
+    });
     sandbox.emit = Views.emit;
     sandbox.sum = Views.sum;
     sandbox.log = log;

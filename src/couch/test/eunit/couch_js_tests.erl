@@ -39,6 +39,8 @@ couch_js_test_() ->
                 ?TDEF(should_bump_timing_and_call_stats),
                 ?TDEF(should_exit_on_internal_error, 60),
                 ?TDEF(should_use_bigint),
+                ?TDEF(should_not_expose_unused_globals),
+                ?TDEF(should_handle_async_functions),
                 ?TDEF(should_handle_invalid_command)
             ])
         }
@@ -465,6 +467,53 @@ should_use_bigint(_) ->
         <<"spidermonkey">> ->
             ?assertThrow({compilation_error, _}, prompt(Proc, [<<"add_fun">>, Src]))
     end.
+
+%% erlfmt-ignore
+should_not_expose_unused_globals(_) ->
+    Src = ~"
+        function(doc) {
+            emit(1, typeof Promise);
+            emit(2, typeof WeakRef);
+            emit(3, typeof FinalizationRegistry);
+            emit(4, typeof SharedArrayBuffer);
+            emit(5, typeof Atomics);
+            emit(6, typeof WebAssembly);
+        }
+    ",
+    Proc = couch_query_servers:get_os_process(~"javascript"),
+    true = prompt(Proc, [~"add_fun", Src]),
+    Result = prompt(Proc, [~"map_doc", {[]}]),
+    ?assertEqual([[[N, ~"undefined"] || N <- lists:seq(1, 6)]], Result),
+    couch_query_servers:ret_os_process(Proc).
+
+%% erlfmt-ignore
+should_handle_async_functions(_) ->
+    Proc = couch_query_servers:get_os_process(~"javascript"),
+    AsyncSrc = ~"(async function(doc) {emit(1, 2)})",
+    ?assertThrow({compilation_error, _}, prompt(Proc, [~"add_fun", AsyncSrc])),
+    true = prompt(Proc, [~"reset"]),
+    Src = ~"
+        function(doc) {
+            (async function() {})();
+            emit(1, typeof Promise);
+            emit(2, typeof AsyncDisposableStack);
+        }
+    ",
+    true = prompt(Proc, [~"add_fun", Src]),
+    Result = prompt(Proc, [~"map_doc", {[]}]),
+    ?assertEqual([[[1, ~"undefined"], [2, ~"undefined"]]], Result),
+    true = prompt(Proc, [~"reset"]),
+    AwaitSrc = ~"function(doc) {(async function() {await 1})(); emit(1, 2)}",
+    true = prompt(Proc, [~"add_fun", AwaitSrc]),
+    AwaitPrompt = [~"map_doc", {[]}],
+    case couch_server:get_js_engine() of
+        ~"quickjs" ->
+            ?assertThrow({async_error, _}, prompt(Proc, AwaitPrompt));
+        ~"spidermonkey" ->
+            ?assertEqual([[[1, 2]]], prompt(Proc, AwaitPrompt)),
+            true = prompt(Proc, [~"reset"])
+    end,
+    couch_query_servers:ret_os_process(Proc).
 
 should_handle_invalid_command(_) ->
     Proc = couch_query_servers:get_os_process(<<"javascript">>),
