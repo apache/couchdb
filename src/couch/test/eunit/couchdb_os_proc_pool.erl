@@ -254,6 +254,8 @@ oldest_tagged_process_is_reaped(_) ->
     Proc4 = get_client_proc(Client4, "4"),
 
     ?assert(all_alive_all_different([Proc2, Proc3, Proc4])),
+    % Oldest pid stopped asynchronously so we must wait
+    test_util:wait_value(fun() -> is_process_alive(Proc1#proc.pid) end, false),
     ?assertNot(is_process_alive(Proc1#proc.pid)),
 
     ?assertEqual(ok, stop_client(Client4)).

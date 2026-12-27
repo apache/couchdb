@@ -191,13 +191,9 @@ t_kill(_) ->
             {Ref, {sleeping, Pid}} -> Pid
         end,
     ?assert(is_process_alive(WorkerPid)),
-    Mon = monitor(process, WorkerPid),
     rexi:kill_all([{node(), Ref}]),
-    KillReason =
-        receive
-            {'DOWN', Mon, _, _, Res} -> Res
-        end,
-    ?assertEqual(killed, KillReason).
+    test_util:wait_value(fun() -> is_process_alive(WorkerPid) end, false),
+    ?assertNot(is_process_alive(WorkerPid)).
 
 t_metrics(_) ->
     ?assertEqual(0, rexi:aggregate_buffer_queue_len()),

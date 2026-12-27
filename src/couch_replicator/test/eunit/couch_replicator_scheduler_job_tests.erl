@@ -301,17 +301,18 @@ scheduler_docs_id(RepDb, RepDocId) ->
             <<"_replicator">> -> url(<<"/_scheduler/docs">>);
             <<_/binary>> -> url(<<"/_scheduler/docs/", RepDb/binary>>)
         end,
-    Docs = test_util:wait(
+    #{~"id" := RepId} = test_util:wait(
         fun() ->
-            case req(get, SchedulerDocsUrl) of
-                {200, #{<<"docs">> := [_ | _] = Docs}} -> Docs;
-                {200, #{<<"docs">> := []}} -> wait
+            {200, #{~"docs" := Docs}} = req(get, SchedulerDocsUrl),
+            case [D || #{~"doc_id" := Id} = D <- Docs, Id =:= RepDocIdBin] of
+                % The id is still null while initializing
+                [#{~"state" := State} = Doc] when State =/= ~"initializing" -> Doc;
+                _ -> wait
             end
         end,
         7000,
         1000
     ),
-    [RepId] = [Id || #{<<"doc_id">> := DocId, <<"id">> := Id} <- Docs, DocId =:= RepDocIdBin],
     RepId.
 
 req(Method, Url) ->
