@@ -109,7 +109,9 @@ var Couch = {
         errstr(err) + " (" + source + ")"
       ]);
     };
-    if (typeof(functionObject) == "function") {
+    // The result of an async function would be ignored, including errors
+    if (typeof(functionObject) == "function" &&
+        !/^\[object Async/.test(Object.prototype.toString.call(functionObject))) {
       return functionObject;
     } else {
       throw(["error","compilation_error",

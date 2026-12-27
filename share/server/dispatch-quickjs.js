@@ -23,6 +23,9 @@ function create_sandbox() {
   sandbox.send = Render.send;
   sandbox.getRow = Render.getRow;
   sandbox.isArray = isArray;
+  // couchjs has no event loop
+  sandbox.Promise = undefined;
+  sandbox.AsyncDisposableStack = undefined;
   return sandbox;
 };
 

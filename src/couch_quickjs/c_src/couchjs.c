@@ -100,7 +100,9 @@ static bool add_cx_methods(JSContext* cx) {
       JS_AddIntrinsicJSON(cx) ||
       JS_AddIntrinsicRegExp(cx) ||
       JS_AddIntrinsicMapSet(cx) ||
-      JS_AddIntrinsicDate(cx)
+      JS_AddIntrinsicDate(cx) ||
+      // Need this to avoid bogus async function leaking
+      JS_AddIntrinsicPromise(cx)
   );
 }
 
@@ -268,6 +270,11 @@ static ssize_t linein(char** line, size_t *linemax) {
 static JSValue js_print(JSContext* cx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     const char *str;
+    // We don't run async jobs, any such jobs return a fatal error right away
+    if (JS_IsJobPending(JS_GetRuntime(cx))) {
+      puts("[\"fatal\",\"async_error\",\"async is not supported\"]");
+      exit(EXIT_SUCCESS);
+    }
     if (argc == 1) {
       str = JS_ToCString(cx, argv[0]);
       if (!str) {

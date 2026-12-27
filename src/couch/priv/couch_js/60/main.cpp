@@ -22,6 +22,7 @@
 #endif
 
 #include <jsapi.h>
+#include <jsfriendapi.h>
 #include <js/Initialization.h>
 #include <js/Conversions.h>
 #include <js/Wrapper.h>
@@ -169,6 +170,9 @@ print(JSContext* cx, unsigned int argc, JS::Value* vp)
         return false;
     }
 
+    // Pending promise jobs pile up if they are not run
+    js::RunJobs(cx);
+
     couch_print(cx, args[0], use_stderr);
 
     args.rval().setUndefined();
@@ -268,6 +272,10 @@ main(int argc, const char* argv[])
 
     JS_SetGlobalJitCompilerOption(cx, JSJITCOMPILER_BASELINE_ENABLE, 0);
     JS_SetGlobalJitCompilerOption(cx, JSJITCOMPILER_ION_ENABLE, 0);
+
+    // Promises need a job queue
+    if (!js::UseInternalJobQueues(cx))
+        return 1;
 
     if (!JS::InitSelfHostedCode(cx))
         return 1;
