@@ -24,7 +24,7 @@
 % Callbacks for RPC funs
 -export([
     receiver_start/2,
-    receiver_init/2,
+    receiver_init/3,
     search_dir/1,
     cleanup_rpc/1
 ]).
@@ -41,19 +41,27 @@
 -define(TMP_SUFFIX, ".reshardfilemv").
 -define(TIMEOUT_MSEC, 60000).
 
+-ifdef(TEST).
+-define(SEARCH_TIMEOUT_MSEC, 500).
+-else.
+-define(SEARCH_TIMEOUT_MSEC, 30000).
+-endif.
+
 % Do the copy. Return the files sent + their sizes
 -spec copy(#shard{}, #shard{}) ->
     {ok, [{db | {view, binary()} | {search, string(), string()}, non_neg_integer()}]}
     | not_supported.
 copy(#shard{name = SrcName}, #shard{name = TgtName, node = TgtNode} = Tgt) ->
+    Oldest = oldest_purge_seq(SrcName),
     case source_files(SrcName, Tgt) of
         not_supported ->
             not_supported;
         Files ->
             Pid = start_receiver(TgtNode, TgtName),
             Ref = monitor(process, Pid),
+            Check = fun() -> check_purge_infos(SrcName, Oldest) end,
             try
-                SendFun = fun(File, When) -> send_file(Pid, Ref, File, When) end,
+                SendFun = fun(File, When) -> send_file(Pid, Ref, File, When, Check) end,
                 {Sent, _} = lists:mapfoldl(SendFun, now_usec(), Files),
                 ok = call(Pid, Ref, commit),
                 {ok, lists:append(Sent)}
@@ -90,7 +98,9 @@ source_files(Name, Tgt) ->
     end).
 
 % Try to copy search indexes from snapshot. It's ok if we can't, we'll rebuild
-% them on the target so don't fail the job.
+% them on the target so don't fail the job. If we get a timeout thoug we don't
+% want to give up and instead we'll retry (a rebuild may tkae days and the
+% block/timeout may be a temporary ops issue only).
 search_files(Name, DbPath, #shard{name = TgtName, node = TgtNode}) ->
     try
         {ok, DDocs} = mem3_reshard_index:design_docs(Name),
@@ -100,7 +110,7 @@ search_files(Name, DbPath, #shard{name = TgtName, node = TgtNode}) ->
             Sigs ->
                 {ok, TgtDir} = rpc:call(TgtNode, ?MODULE, search_dir, [TgtName], ?TIMEOUT_MSEC),
                 {ok, Dir} = search_dir(Name),
-                cleanup_search_on_exit(Name),
+                cleanup_search_on_exit(Dir),
                 [
                     {{search, filename:join(TgtDir, Sig), File}, Path}
                  || Sig <- lists:map(fun binary_to_list/1, lists:sort(Sigs)),
@@ -108,6 +118,12 @@ search_files(Name, DbPath, #shard{name = TgtName, node = TgtNode}) ->
                 ]
         end
     catch
+        _:Timeout when Timeout =:= timeout; Timeout =:= {badmatch, timeout} ->
+            exit({error, {filecopy_search_timeout, Name}});
+        error:{badmatch, not_available} ->
+            LogMsg = "~p no search index snapshots for ~s, will rebuild on target",
+            couch_log:notice(LogMsg, [?MODULE, Name]),
+            [];
         Tag:Error ->
             LogMsg = "~p can't copy search indexes of ~s : ~p:~p",
             couch_log:warning(LogMsg, [?MODULE, Name, Tag, Error]),
@@ -121,10 +137,12 @@ search_snapshot(Name, Sig, DbPath, IndexDir) ->
     % As a sanity check see if we're on the same host and same owner
     SameUid = same_owner(DbPath, IndexDir),
     Dir1 = unicode:characters_to_binary(Dir),
-    case SameUid andalso clouseau_rpc:create_snapshot(IndexPath, Dir1) of
+    case SameUid andalso clouseau(create_snapshot, [IndexPath, Dir1]) of
         ok ->
             {ok, Files} = file:list_dir(Dir),
             [{File, filename:join(Dir, File)} || File <- Files];
+        {error, timeout} ->
+            throw(timeout);
         Else ->
             LogMsg = "~p can't do search index snapshot of ~s : ~p",
             couch_log:notice(LogMsg, [?MODULE, IndexPath, Else]),
@@ -138,14 +156,70 @@ same_owner(Path1, Path2) ->
     end.
 
 % Where Clouseau keeps the search indexes of a shard
+-spec search_dir(binary()) -> {ok, string()} | not_available | timeout.
 search_dir(Name) ->
-    case clouseau_rpc:can_snapshot() andalso clouseau_rpc:get_root_dir() of
+    DbDir = config:get("couchdb", "database_dir", "."),
+    CanSnapshot = clouseau(can_snapshot, []),
+    case CanSnapshot =:= true andalso clouseau(get_root_dir, []) of
         {ok, Root} ->
             Root1 = unicode:characters_to_list(Root),
-            {ok, filename:join(Root1, binary_to_list(Name))};
+            % Clouseau has to be on this host and run as our user
+            case same_owner(DbDir, Root1) of
+                true ->
+                    {ok, filename:join(Root1, binary_to_list(Name))};
+                false ->
+                    LogMsg = "~p clouseau dir ~s is not on this host or not ours",
+                    couch_log:warning(LogMsg, [?MODULE, Root1]),
+                    not_available
+            end;
+        Res when Res =:= {error, timeout}; CanSnapshot =:= {error, timeout} ->
+            timeout;
         _ ->
             not_available
     end.
+
+% Use a timeout with clouseau. A stuck clouseau shouldn't hang our job
+% (clouseau can get stuck essentially forever currently).
+clouseau(Fun, Args) ->
+    Caller = self(),
+    Call = fun() ->
+        Res = apply(clouseau_rpc, Fun, Args),
+        is_process_alive(Caller) orelse late_reply(Fun, Args),
+        Res
+    end,
+    case couch_util:with_proc(erlang, apply, [Call, []], ?SEARCH_TIMEOUT_MSEC) of
+        {ok, Res} ->
+            Res;
+        {error, Error} ->
+            couch_log:warning("~p clouseau ~p failed : ~p", [?MODULE, Fun, Error]),
+            {error, Error}
+    end.
+
+% Clouseau still gets to a request after we stop waiting for it. A snapshot
+% made then has no one else to remove it.
+late_reply(create_snapshot, [_IndexPath, Dir]) -> file:del_dir_r(Dir);
+late_reply(_Fun, _Args) -> ok.
+
+% If somehow a compaction ends after we snapshot search or open a view file,
+% and before db is opened, it could drop purge infos those haven't seen. Search
+% can't recover and views would reset. In that case crash and retry the job. We
+% do try to avoid this by having the compaction process check if files are
+% being copied, so hopefully if we retry we'll only retry once (if compaction
+% already was running).
+check_purge_infos(Name, Oldest) ->
+    case oldest_purge_seq(Name) of
+        % no purge infos means oldest = 0. The first one seq = 1, etc.
+        Oldest1 when Oldest1 > max(1, Oldest) ->
+            exit({error, {filecopy_purges_compacted, Oldest, Oldest1}});
+        _ ->
+            ok
+    end.
+
+% A compaction renames its file before it updates the cached db. A call to
+% the updater returns after both, so we don't read a stale purge seq.
+oldest_purge_seq(Name) ->
+    couch_util:with_db(Name, fun couch_db:get_compactor_pid_sync/1),
+    couch_util:with_db(Name, fun couch_db:get_oldest_purge_seq/1).
 
 % If we move the shard and catch it up we'll have a checkpoint between the two
 % copies of this uuid. We don't want it to look like a checkpoint between these
@@ -171,11 +245,13 @@ start_receiver(Node, Name) ->
 % and the file may be appended in the meantime). When is the rate-limiting
 % next time we can send next chunk (TODO: fold this into one, nicer and better
 % IOQ 4 at some point that supports rate limiting).
-send_file(Pid, Ref, {Key, Path}, When) ->
+send_file(Pid, Ref, {Key, Path}, When, Check) ->
     case file:open(Path, [read, raw, binary]) of
         {ok, Fd} ->
             try
                 {ok, Size} = file:position(Fd, eof),
+                % Only the db file check is needed, the others fail early
+                Check(),
                 ok = call(Pid, Ref, {open, Key}),
                 {Hash, When1} = send_chunks({Fd, Pid, Ref}, 0, Size, 0, ~"", When),
                 ok = call(Pid, Ref, {close, Size, Hash}),
@@ -258,11 +334,12 @@ receiver_start(Name, Sender) when is_binary(Name), is_pid(Sender) ->
             {error, target_exists};
         false ->
             % We don't resume index copies, re-copy them from scratch on retry
-            with_search_dir(Name, fun file:del_dir_r/1),
-            {ok, spawn(?MODULE, receiver_init, [Name, Sender])}
+            SearchDir = search_dir(Name),
+            with_search_dir(SearchDir, fun file:del_dir_r/1),
+            {ok, spawn(?MODULE, receiver_init, [Name, Sender, SearchDir])}
     end.
 
-receiver_init(Name, Sender) ->
+receiver_init(Name, Sender, SearchDir) ->
     Ref = monitor(process, Sender),
     St = #{
         name => Name,
@@ -274,7 +351,7 @@ receiver_init(Name, Sender) ->
     try
         recv_loop(St)
     after
-        cleanup_rpc(Name)
+        cleanup_rpc(Name, SearchDir)
     end.
 
 % Files get their "final" names on commit only. Db file is last. This way the
@@ -316,34 +393,35 @@ recv_loop(#{name := Name, sender := Sender, ref := Ref, file := File, done := Do
     end.
 
 cleanup_rpc(Name) when is_binary(Name) ->
+    cleanup_rpc(Name, search_dir(Name)).
+
+cleanup_rpc(Name, SearchDir) ->
     DbTmp = final_path(Name, db) ++ ?TMP_SUFFIX,
     ViewDir = couch_index_util:index_dir(mrview, Name),
     ViewTmps = filelib:wildcard(filename:join(ViewDir, "*.view" ++ ?TMP_SUFFIX)),
     lists:foreach(fun(Path) -> file:delete(Path) end, [DbTmp | ViewTmps]),
-    cleanup_search(Name).
+    with_search_dir(SearchDir, fun cleanup_search/1).
 
 % We have to remove snapshot to avoid wasting disk space. If a worker of a job
 % is killed, it can't clean up so we do it for them.
-cleanup_search_on_exit(Name) ->
+cleanup_search_on_exit(Dir) ->
     Pid = self(),
     spawn(fun() ->
         Ref = monitor(process, Pid),
         receive
-            {'DOWN', Ref, process, Pid, _} -> cleanup_search(Name)
+            {'DOWN', Ref, process, Pid, _} -> cleanup_search(Dir)
         end
     end).
 
-cleanup_search(Name) ->
-    with_search_dir(Name, fun(Dir) ->
-        Tmps = filelib:wildcard(filename:join(Dir, "*" ++ ?TMP_SUFFIX)),
-        lists:foreach(fun(Path) -> file:del_dir_r(Path) end, Tmps)
-    end).
+cleanup_search(Dir) ->
+    Tmps = filelib:wildcard(filename:join(Dir, "*" ++ ?TMP_SUFFIX)),
+    lists:foreach(fun(Path) -> file:del_dir_r(Path) end, Tmps).
 
-with_search_dir(Name, Fun) ->
-    case search_dir(Name) of
-        {ok, Dir} -> Fun(Dir);
-        not_available -> ok
-    end,
+% Ask clouseau for the directory once and pass the answer around
+with_search_dir({ok, Dir}, Fun) ->
+    Fun(Dir),
+    ok;
+with_search_dir(_, _Fun) ->
     ok.
 
 % Search index is a directory so we rename it as a whole

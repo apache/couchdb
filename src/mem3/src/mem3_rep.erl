@@ -222,9 +222,12 @@ cleanup_purge_checkpoints(Db) ->
 have_all_purge_checkpoints(ShardName) when is_binary(ShardName) ->
     couch_util:with_db(ShardName, fun(Db) -> have_all_purge_checkpoints(Db) end);
 have_all_purge_checkpoints(Db) ->
-    Shards = shards(couch_db:name(Db)),
+    Name = couch_db:name(Db),
+    Shards = shards(Name),
     ReplicatePurges = config:get_boolean("mem3", "replicate_purges", true),
-    have_all_purge_checkpoints(ReplicatePurges, Db, Shards).
+    % Check if we're moving the shard and don't drop purge infos yet
+    not mem3_reshard:is_moving(Name) andalso
+        have_all_purge_checkpoints(ReplicatePurges, Db, Shards).
 
 have_all_purge_checkpoints(true, Db, [_ | _] = Shards) ->
     ShardName = couch_db:name(Db),

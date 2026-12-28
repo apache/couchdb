@@ -84,14 +84,14 @@ disk_size(Path) ->
     {ok, path()} | error().
 
 get_root_dir() ->
-    rpc({main, clouseau()}, {get_root_dir}).
+    call({main, clouseau()}, {get_root_dir}).
 
 %% Clouseau 2.x can't handle get_root_dir and create_snapshot calls from Erlang
 -spec can_snapshot() -> boolean().
 
 can_snapshot() ->
     Enabled = config:get_boolean("dreyfus", "index_snapshots", true),
-    case Enabled andalso version() of
+    case Enabled andalso version(fun call/2) of
         {ok, <<"2.", _/binary>>} -> false;
         {ok, _} -> true;
         {error, _} -> false;
@@ -102,7 +102,7 @@ can_snapshot() ->
 -spec create_snapshot(Path :: shard(), SnapshotDir :: path()) -> ok | error().
 
 create_snapshot(Path, SnapshotDir) ->
-    rpc({main, clouseau()}, {create_snapshot, Path, SnapshotDir}).
+    call({main, clouseau()}, {create_snapshot, Path, SnapshotDir}).
 
 %% not used ???
 -spec await(Ref :: indexer_pid(), MinSeq :: commit_seq()) ->
@@ -312,7 +312,10 @@ analyze(Analyzer, Text) ->
 
 -spec version() -> {ok, binary()} | {error, term()}.
 version() ->
-    try rpc({main, clouseau()}, version) of
+    version(fun rpc/2).
+
+version(Call) ->
+    try Call({main, clouseau()}, version) of
         {ok, Ver} when is_binary(Ver) -> {ok, Ver};
         _ -> {error, noconnection}
     catch
@@ -352,6 +355,12 @@ connected() ->
 
 rpc(Ref, Msg) ->
     ioq:call_search(Ref, Msg, erlang:get(io_priority)).
+
+% Skip ioq as these are rarely called calls (snapshots) and most importantly
+% callers may timeout and we wouldn't want to take up an ioq slot for them in
+% that case.
+call(Ref, Msg) ->
+    gen_server:call(Ref, Msg, infinity).
 
 clouseau() ->
     list_to_atom(config:get("dreyfus", "name", "clouseau@127.0.0.1")).

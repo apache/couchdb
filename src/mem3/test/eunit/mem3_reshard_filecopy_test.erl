@@ -56,7 +56,12 @@ mem3_reshard_filecopy_test_() ->
                     ?TDEF_FE(t_cp_db_and_view, ?TIMEOUT),
                     ?TDEF_FE(t_cp_with_unbuilt_view, ?TIMEOUT),
                     ?TDEF_FE(t_cp_search_index, ?TIMEOUT),
+                    ?TDEF_FE(t_cp_search_index_purges_compacted, ?TIMEOUT),
+                    ?TDEF_FE(t_cp_view_purges_compacted, ?TIMEOUT),
                     ?TDEF_FE(t_cp_without_clouseau, ?TIMEOUT),
+                    ?TDEF_FE(t_cp_with_stuck_clouseau, ?TIMEOUT),
+                    ?TDEF_FE(t_cp_with_stuck_snapshot, ?TIMEOUT),
+                    ?TDEF_FE(t_search_dir_owner_check, ?TIMEOUT),
                     ?TDEF_FE(t_target_exists, ?TIMEOUT),
                     ?TDEF_FE(t_own_checkpoint_is_not_copied, ?TIMEOUT),
                     ?TDEF_FE(t_rate_limit, ?TIMEOUT),
@@ -143,11 +148,125 @@ t_cp_search_index({DbName, Src, Tgt}) ->
     ?assertMatch(#{doc_count := 1}, db_info(TgtName)),
     ok = file:del_dir_r(Root).
 
+t_cp_search_index_purges_compacted({DbName, Src, Tgt}) ->
+    #shard{name = SrcName} = Src,
+    #shard{name = TgtName} = Tgt,
+    add_docs(DbName, 1, 10),
+    meck:new(couch_db, [passthrough]),
+    Root = mock_clouseau(),
+    [Sig] = add_search(DbName, [~"i1"]),
+    write_files(filename:join([Root, SrcName, Sig]), [{"segments_1", ~"whatevs"}]),
+    meck:expect(couch_db, get_oldest_purge_seq, 1, meck:seq([5, 7])),
+    ?assertError(
+        {error, {filecopy_purges_compacted, 5, 7}},
+        with_proc(fun() -> mem3_reshard_filecopy:copy(Src, Tgt) end)
+    ),
+    ?assertNot(couch_server:exists(TgtName)),
+    WaitFun = fun() ->
+        case read_files(filename:join(Root, TgtName)) ++ tmp_files(TgtName) of
+            [] -> ok;
+            _ -> wait
+        end
+    end,
+    ?assertEqual(ok, test_util:wait(WaitFun)),
+    % The first purge info is not a dropped one
+    meck:reset(couch_db),
+    meck:expect(couch_db, get_oldest_purge_seq, 1, meck:seq([0, 1])),
+    {ok, Sent} = with_proc(fun() -> mem3_reshard_filecopy:copy(Src, Tgt) end),
+    ?assertMatch([{{search, _, _}, _}, {db, _}], Sent),
+    % 1 at startup + 2 (once for every file)
+    ?assertEqual(3, meck:num_calls(couch_db, get_oldest_purge_seq, 1)),
+    ok = file:del_dir_r(Root).
+
+t_cp_view_purges_compacted({DbName, Src, Tgt}) ->
+    % Without search indexes too, a view would reset on the target
+    add_docs(DbName, 1, 10),
+    add_view(DbName),
+    meck:new(couch_db, [passthrough]),
+    meck:expect(couch_db, get_oldest_purge_seq, 1, meck:seq([5, 7])),
+    ?assertError(
+        {error, {filecopy_purges_compacted, 5, 7}},
+        with_proc(fun() -> mem3_reshard_filecopy:copy(Src, Tgt) end)
+    ),
+    #shard{name = TgtName} = Tgt,
+    ?assertNot(couch_server:exists(TgtName)).
+
 t_cp_without_clouseau({DbName, Src, Tgt}) ->
     add_search(DbName, [~"i1"]),
     #shard{name = TgtName} = Tgt,
     ?assertMatch({ok, [{db, _}]}, mem3_reshard_filecopy:copy(Src, Tgt)),
     ?assertMatch(#{doc_count := 1}, db_info(TgtName)).
+
+t_cp_with_stuck_clouseau({DbName, Src, Tgt}) ->
+    mock_clouseau(),
+    meck:expect(clouseau_rpc, can_snapshot, fun() -> timer:sleep(infinity) end),
+    #shard{name = SrcName} = Src,
+    #shard{name = TgtName} = Tgt,
+    % No search indexes so everything works
+    ?assertMatch({ok, [{db, _}]}, mem3_reshard_filecopy:copy(Src, Tgt)),
+    ok = couch_server:delete(TgtName, [?ADMIN_CTX]),
+    % With search, fail and retry
+    add_search(DbName, [~"i1"]),
+    ?assertExit(
+        {error, {filecopy_search_timeout, SrcName}},
+        mem3_reshard_filecopy:copy(Src, Tgt)
+    ),
+    ?assertNot(couch_server:exists(TgtName)).
+
+t_cp_with_stuck_snapshot({DbName, Src, Tgt}) ->
+    % Multiple indexes and a timeout
+    #shard{name = SrcName} = Src,
+    #shard{name = TgtName} = Tgt,
+    Root = mock_clouseau(),
+    Test = self(),
+    [Sig1, _, _] = Sigs = add_search(DbName, [~"i1", ~"i2", ~"i3"]),
+    [write_files(filename:join([Root, SrcName, Sig]), [{"segments_1", ~"one"}]) || Sig <- Sigs],
+    meck:expect(clouseau_rpc, create_snapshot, fun(Path, Dir) ->
+        case lists:suffix(Sig1, ?b2l(Path)) of
+            true ->
+                snapshot(Root, Path, Dir);
+            false ->
+                Test ! snapshot,
+                timer:sleep(1500),
+                ok = snapshot(Root, Path, Dir),
+                Test ! snapshot_done,
+                ok
+        end
+    end),
+    Copy = fun() -> mem3_reshard_filecopy:copy(Src, Tgt) end,
+    % Oops! timeout
+    ?assertError({error, {filecopy_search_timeout, SrcName}}, with_proc(Copy)),
+    ?assertNot(couch_server:exists(TgtName)),
+    receive
+        snapshot_done -> ok
+    after 10000 -> error(timeout)
+    end,
+    % Cleanup up 1st and late one. We don't want to leave junk behind
+    SrcDir = filename:join(Root, binary_to_list(SrcName)),
+    WaitFun = fun() ->
+        case filelib:wildcard("*" ++ ?TMP, SrcDir) of
+            [] -> ok;
+            _ -> wait
+        end
+    end,
+    ?assertEqual(ok, test_util:wait(WaitFun)),
+    Calls = fun Recv() ->
+        receive
+            snapshot -> [snapshot | Recv()]
+        after 0 -> []
+        end
+    end,
+    % Never tried the 3rd one
+    ?assertEqual([snapshot], Calls()),
+    ok = file:del_dir_r(Root).
+
+t_search_dir_owner_check({_DbName, #shard{name = Name}, _Tgt}) ->
+    Root = mock_clouseau(),
+    % Clouseau's directory is not on this host
+    ?assertEqual(not_available, mem3_reshard_filecopy:search_dir(Name)),
+    ok = file:make_dir(Root),
+    ?assertEqual({ok, filename:join(Root, ?b2l(Name))}, mem3_reshard_filecopy:search_dir(Name)),
+    ok = file:del_dir(Root).
 
 t_target_exists({DbName, Src, Tgt}) ->
     % Don't overwrite or mess with an existing target by default
@@ -333,14 +452,15 @@ mock_clouseau() ->
     meck:new(clouseau_rpc, [passthrough]),
     meck:expect(clouseau_rpc, can_snapshot, 0, true),
     meck:expect(clouseau_rpc, get_root_dir, 0, {ok, ?l2b(Root)}),
-    meck:expect(clouseau_rpc, create_snapshot, fun(Path, Dir) ->
-        Index = filename:join(Root, Path),
-        ok = file:make_dir(Dir),
-        {ok, Names} = file:list_dir(Index),
-        [ok = file:make_link(filename:join(Index, N), filename:join(Dir, N)) || N <- Names],
-        ok
-    end),
+    meck:expect(clouseau_rpc, create_snapshot, fun(Path, Dir) -> snapshot(Root, Path, Dir) end),
     Root.
+
+snapshot(Root, Path, Dir) ->
+    Index = filename:join(Root, Path),
+    ok = file:make_dir(Dir),
+    {ok, Names} = file:list_dir(Index),
+    [ok = file:make_link(filename:join(Index, N), filename:join(Dir, N)) || N <- Names],
+    ok.
 
 write_files(Dir, Files) ->
     ok = filelib:ensure_path(Dir),

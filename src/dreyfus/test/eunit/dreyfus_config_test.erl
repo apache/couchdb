@@ -22,6 +22,7 @@ setup() ->
 
 teardown(_) ->
     config:delete("dreyfus", "index_snapshots", false),
+    config:delete("dreyfus", "name", false),
     meck:unload().
 
 dreyfus_config_test_() ->
@@ -73,9 +74,23 @@ check_delete_from_blacklist() ->
     ?assertEqual("true", dreyfus_config:get(Index2)).
 
 check_index_snapshots_can_be_disabled() ->
-    meck:expect(ioq, call_search, fun(_, version, _) -> {ok, ~"3.3.0"} end),
+    % We'll make a stand-in process for the main clouseau pid
+    Test = self(),
+    Main = spawn_link(fun Loop() ->
+        receive
+            {'$gen_call', From, version} ->
+                Test ! version,
+                gen_server:reply(From, {ok, ~"3.3.0"}),
+                Loop()
+        end
+    end),
+    true = register(main, Main),
+    ok = config:set("dreyfus", "name", atom_to_list(node()), false),
     ?assert(clouseau_rpc:can_snapshot()),
     ok = config:set("dreyfus", "index_snapshots", "false", false),
     ?assertNot(clouseau_rpc:can_snapshot()),
-    % Clouseau is not called when snapshots are off
-    ?assertEqual(1, meck:num_calls(ioq, call_search, '_')).
+    unlink(Main),
+    exit(Main, kill),
+    % only one call when snapshots are off
+    ?assertEqual({messages, [version]}, process_info(self(), messages)),
+    ?assertEqual(0, meck:num_calls(ioq, call_search, '_')).

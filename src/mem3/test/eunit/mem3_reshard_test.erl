@@ -75,7 +75,8 @@ mem3_reshard_db_test_() ->
                     fun doc_in_bad_range_on_source/1,
                     fun purge_info_in_bad_range_on_source/1,
                     fun move_job_validation/1,
-                    fun move_job_store_roundtrip/1
+                    fun move_job_store_roundtrip/1,
+                    fun move_job_keeps_purge_infos/1
                 ]
             }
         }
@@ -789,6 +790,38 @@ move_job_store_roundtrip(#{db1 := Db}) ->
             after
                 ok = mem3_reshard_store:delete_job(State, Job#job.id)
             end
+        end)}.
+
+% Compaction keeps all the purge infos while a move job is either: running
+% stopped failed (A failed job may retry or a paused job may wait to resume.
+% When they do they may resume in topoff1 for example).
+move_job_keeps_purge_infos(#{db1 := Db}) ->
+    {timeout, ?TIMEOUT,
+        ?_test(begin
+            [#shard{name = Shard}] = lists:sort(mem3:local_shards(Db)),
+            ?assert(mem3_rep:have_all_purge_checkpoints(Shard)),
+            meck:new(mem3_reshard_validate, [passthrough]),
+            meck:expect(mem3_reshard_validate, move_args, 2, ok),
+            intercept_state(initial_copy),
+            {ok, JobId} = mem3_reshard:start_move_job(Shard, 'target@127.0.0.1'),
+            receive
+                {JobPid, initial_copy} -> ok
+            end,
+            Running = mem3_rep:have_all_purge_checkpoints(Shard),
+            JobPid ! cancel,
+            ok = mem3_reshard:stop_job(JobId, ~"stop"),
+            ?assertNot(Running),
+            ?assertNot(mem3_rep:have_all_purge_checkpoints(Shard)),
+            ok = mem3_reshard:resume_job(JobId),
+            receive
+                {JobPid1, initial_copy} -> JobPid1 ! cancel
+            end,
+            [{_, Pid, _, _}] = supervisor:which_children(mem3_reshard_job_sup),
+            exit(Pid, kill),
+            wait_state(JobId, failed),
+            ?assertNot(mem3_rep:have_all_purge_checkpoints(Shard)),
+            ok = mem3_reshard:remove_job(JobId),
+            ?assert(mem3_rep:have_all_purge_checkpoints(Shard))
         end)}.
 
 intercept_state(State) ->
