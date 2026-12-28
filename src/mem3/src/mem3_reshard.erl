@@ -30,6 +30,7 @@
     jobs/0,
     job/1,
     is_disabled/0,
+    is_moving/1,
 
     report/2,
     checkpoint/2,
@@ -154,6 +155,20 @@ is_disabled() ->
         {ok, "true"} -> true;
         {ok, true} -> true;
         _ -> false
+    end.
+
+% Return true while a move job of this shard is running, stopped or failed
+% (those can be resumed). We use this so compaction can pause dropping purge
+% infos: the target is not in the shard map yet and gets its purges from the
+% source only, up to the last top off.
+-spec is_moving(binary()) -> boolean().
+is_moving(ShardName) ->
+    Pat = #job{type = move, source = #shard{name = ShardName, _ = '_'}, _ = '_'},
+    IsActive = fun(#job{job_state = S}) -> lists:member(S, [running, stopped, failed]) end,
+    try
+        lists:any(IsActive, ets:match_object(?MODULE, Pat))
+    catch
+        error:badarg -> false
     end.
 
 % State reporting callbacks. Used by mem3_reshard_job module.
