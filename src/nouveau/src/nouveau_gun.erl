@@ -154,7 +154,7 @@ reconfigure(#state{enabled = true} = NewState, #state{enabled = false}) ->
             GunMRef = monitor(process, GunPid),
             {noreply, NewState#state{gun_pid = GunPid, gun_mref = GunMRef}};
         {error, Reason} ->
-            {stop, Reason}
+            {stop, Reason, NewState}
     end;
 reconfigure(#state{enabled = true} = NewState, #state{enabled = true} = CurrState) when
     NewState#state.url /= CurrState#state.url
