@@ -17,6 +17,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.dropwizard.core.Configuration;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 public class NouveauApplicationConfiguration extends Configuration {
@@ -64,8 +66,12 @@ public class NouveauApplicationConfiguration extends Configuration {
     }
 
     @JsonProperty
-    public void setRootDir(Path rootDir) {
-        this.rootDir = rootDir;
+    public void setRootDir(Path rootDir) throws IOException {
+        if (Files.isSymbolicLink(rootDir)) {
+            this.rootDir = rootDir.toRealPath();
+        } else {
+            this.rootDir = rootDir;
+        }
     }
 
     public Path getRootDir() {
