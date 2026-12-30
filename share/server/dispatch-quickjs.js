@@ -153,6 +153,9 @@ function handleError(e) {
     }
   };
 
+// Docs are frozen before every map and index call, so use the native version
+Couch.recursivelySeal = freezeJson;
+
 globalThis.dispatch = function(line) {
   const cmd = JSON.parse(line);
   State.line_length = line.length;
