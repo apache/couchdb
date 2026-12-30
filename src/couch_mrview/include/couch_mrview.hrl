@@ -99,7 +99,10 @@
     bufsize = 0,
     threshold = 1490,
     row_sent = false,
-    meta_sent = false
+    meta_sent = false,
+    response_type = rt_json :: rt_json | rt_jsonl,
+    % view metadata, sent as response headers for rt_jsonl
+    meta = []
 }).
 
 -record(lacc, {

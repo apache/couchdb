@@ -19,8 +19,8 @@
 -define(DEFAULT_ORIGIN, "http://example.com").
 -define(DEFAULT_ORIGIN_HTTPS, "https://example.com").
 -define(EXPOSED_HEADERS,
-    "content-type, accept-ranges, etag, server, x-couch-request-id, " ++
-        "x-couch-update-newrev, x-couchdb-body-time"
+    "content-type, accept-ranges, etag, server, x-couch-offset, x-couch-request-id, " ++
+        "x-couch-total-rows, x-couch-update-newrev, x-couch-update-seq, x-couchdb-body-time"
 ).
 
 -define(CUSTOM_SUPPORTED_METHODS, ?SUPPORTED_METHODS -- ["CONNECT"]).

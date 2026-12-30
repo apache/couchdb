@@ -1185,7 +1185,12 @@ all_docs_view(Req, Db, Keys, OP) ->
     Args2 = set_include_sysdocs(OP, Req, Args1),
     Options = [{user_ctx, Req#httpd.user_ctx}],
     Max = chttpd:chunked_response_buffer_size(),
-    VAcc = #vacc{db = Db, req = Req, threshold = Max},
+    VAcc = #vacc{
+        db = Db,
+        req = Req,
+        threshold = Max,
+        response_type = couch_httpd:preferred_response_type(Req)
+    },
     {ok, Resp} = fabric:all_docs(Db, Options, fun view_cb/2, VAcc, Args2),
     {ok, Resp#vacc.resp}.
 

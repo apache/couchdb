@@ -251,6 +251,10 @@ response headers important to CouchDB are listed below.
 
   Unique identifier for the request.
 
+- ``X-Couch-Total-Rows``, ``X-Couch-Offset``, ``X-Couch-Update-Seq``
+
+  View metadata for :ref:`JSONL responses <api/ddoc/view/jsonl>`.
+
 .. _chunked transfer encoding:
     https://en.wikipedia.org/wiki/Chunked_transfer_encoding
 

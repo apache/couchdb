@@ -67,7 +67,12 @@ design_doc_view(Req, Db, DDoc, ViewName, Keys) ->
 
 fabric_query_view(Db, Req, DDoc, ViewName, Args) ->
     Max = chttpd:chunked_response_buffer_size(),
-    VAcc = #vacc{db = Db, req = Req, threshold = Max},
+    VAcc = #vacc{
+        db = Db,
+        req = Req,
+        threshold = Max,
+        response_type = couch_httpd:preferred_response_type(Req)
+    },
     Options = [{user_ctx, Req#httpd.user_ctx}],
     {ok, Resp} = fabric:query_view(
         Db,
