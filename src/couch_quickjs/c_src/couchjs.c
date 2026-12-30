@@ -514,6 +514,9 @@ int main(int argc, const char* argv[])
 {
     JSContext* view_cx = NULL;
     JSContext* ddoc_cx = NULL;
+    // Has view_cx run anything since it was built? If not we don't have to
+    // replace it on reset.
+    int view_cx_used = 0;
 
     couch_args args = {.stack_size = DEFAULT_STACK_SIZE};
     parse_args(argc, argv, &args);
@@ -537,7 +540,10 @@ int main(int argc, const char* argv[])
       line[--len] = '\0'; // don't care about the last \n so shorten the string
       switch (parse_command(line, len)) {
           case CMD_RESET:
-            view_cx = reset_cx(&args, view_cx);
+            if (view_cx == NULL || view_cx_used) {
+              view_cx = reset_cx(&args, view_cx);
+              view_cx_used = 0;
+            }
             do_continue = dispatch(view_cx, line, len);
             break;
           case CMD_DDOC:
@@ -550,6 +556,7 @@ int main(int argc, const char* argv[])
             if (view_cx == NULL) {
               view_cx = reset_cx(&args, NULL);
             }
+            view_cx_used = 1;
             do_continue = dispatch(view_cx, line, len);
             break;
          case CMD_EMPTY:

@@ -29,6 +29,7 @@ couch_js_test_() ->
             with([
                 ?TDEF(should_create_sandbox),
                 ?TDEF(should_reset_properly),
+                ?TDEF(should_reset_shared_helpers),
                 ?TDEF(should_freeze_doc_object),
                 ?TDEF(should_freeze_nested_doc_values),
                 ?TDEF(should_emit_error_details),
@@ -95,6 +96,19 @@ should_reset_properly(_) ->
     true = prompt(Proc, [<<"add_fun">>, Src]),
     Result3 = prompt(Proc, [<<"map_doc">>, Doc]),
     ?assertEqual([[[0, null]]], Result3),
+    couch_query_servers:ret_os_process(Proc).
+
+should_reset_shared_helpers(_) ->
+    % JSON is outside of the sandbox, so we only get rid of this with a new context
+    Src = <<"function(doc) {emit(JSON.foo, null); JSON.foo = 43;}">>,
+    Proc = couch_query_servers:get_os_process(<<"javascript">>),
+    Map = fun() ->
+        true = prompt(Proc, [<<"reset">>]),
+        true = prompt(Proc, [<<"add_fun">>, Src]),
+        prompt(Proc, [<<"map_doc">>, {[]}])
+    end,
+    ?assertEqual([[[null, null]]], Map()),
+    ?assertEqual([[[null, null]]], Map()),
     couch_query_servers:ret_os_process(Proc).
 
 %% erlfmt-ignore
