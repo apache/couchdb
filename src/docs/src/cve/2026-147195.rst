@@ -1,0 +1,44 @@
+.. Licensed under the Apache License, Version 2.0 (the "License"); you may not
+.. use this file except in compliance with the License. You may obtain a copy of
+.. the License at
+..
+..   http://www.apache.org/licenses/LICENSE-2.0
+..
+.. Unless required by applicable law or agreed to in writing, software
+.. distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+.. WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+.. License for the specific language governing permissions and limitations under
+.. the License.
+
+.. _cve/2026-147195:
+
+===========================================================================
+CVE-2026-147195: |longtitle|
+===========================================================================
+
+.. |longtitle| replace:: Denial of service via unprivileged requests.
+
+:Date: 15.12.2026
+
+:Affected: 3.5.3 and below
+
+:Severity: Important
+
+:Vendor: The Apache Software Foundation
+
+Description
+===========
+
+Requests to ``/_replicate`` can include socket options specified as Erlang
+terms. The code accepts arbitrary options and can thus cause an out of memory
+situation.
+
+Mitigation
+==========
+
+The ``/_replicate`` endpoint is now handling socket options safely.
+
+Workarounds
+===========
+
+A proxy could reject (unauthorized) requests to ``/_replicate``.

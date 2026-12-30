@@ -1,0 +1,46 @@
+.. Licensed under the Apache License, Version 2.0 (the "License"); you may not
+.. use this file except in compliance with the License. You may obtain a copy of
+.. the License at
+..
+..   http://www.apache.org/licenses/LICENSE-2.0
+..
+.. Unless required by applicable law or agreed to in writing, software
+.. distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+.. WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+.. License for the specific language governing permissions and limitations under
+.. the License.
+
+.. _cve/2026-147196:
+
+===========================================================================
+CVE-2026-147196: |longtitle|
+===========================================================================
+
+.. |longtitle| replace:: ``_rewrite`` functions can escape the database and
+    issue privileged requests with the caller’s method, body and credentials
+
+:Date: 15.12.2026
+
+:Affected: 3.5.3 and below
+
+:Severity: Moderate
+
+:Vendor: The Apache Software Foundation
+
+Description
+===========
+
+JavaScript ``_rewrite`` functions can return arbitrary paths. Paths with ``../``
+segments allow directing requests with the original credentials to a new target.
+
+Mitigation
+==========
+
+JavaScript ``_rewrite`` functions are now disabled by default. They were
+deprecated already and have been slated to be removed in 4.x for a very long
+time now.
+
+Workarounds
+===========
+
+A proxy could reject requests to ``_rewrite`` functions.
