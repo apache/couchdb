@@ -50,7 +50,6 @@ os_proc_pool_test_() ->
                 ?TDEF_FE(exact_ddoc_tagged_process_is_picked_first),
                 ?TDEF_FE(db_tagged_process_is_second_choice),
                 ?TDEF_FE(if_no_tagged_process_found_new_must_be_spawned),
-                ?TDEF_FE(db_tag_none_works),
                 ?TDEF_FE(stale_procs_are_cleaned),
                 ?TDEF_FE(bad_query_language)
             ]
@@ -397,45 +396,6 @@ if_no_tagged_process_found_new_must_be_spawned(_) ->
     ?assertEqual(ok, stop_client(Client3)),
     wait_tagged_idle_count(3).
 
-db_tag_none_works(_) ->
-    cfg_set("db_tag", "none"),
-    Client1 = spawn_client(undefined, <<"ddoc1">>),
-    Client2 = spawn_client(undefined, <<"ddoc2">>),
-
-    ?assertEqual(ok, ping_client(Client1)),
-    ?assertEqual(ok, ping_client(Client2)),
-
-    Proc1 = get_client_proc(Client1, "1"),
-    Proc2 = get_client_proc(Client2, "2"),
-
-    ?assert(all_alive_all_different([Proc1, Proc2])),
-
-    stop_clients([Client1, Client2]),
-
-    % All procs should be released back into the pool
-    % they should be untagged effectively
-    wait_idle_count(2),
-    ?assertEqual(0, tagged_idle_count()),
-
-    % Processes should still be alive
-    ?assert(all_alive([Proc1, Proc2])),
-
-    % If new tagged process with new db should spawn
-    % new process and pick based on ddoc id matching
-    Client3 = spawn_client(undefined, <<"ddoc1">>),
-    ?assertEqual(ok, ping_client(Client3)),
-    Proc3 = get_client_proc(Client3, "3"),
-    ?assertEqual(Proc1#proc.pid, Proc3#proc.pid),
-    ?assertNotEqual(Proc2#proc.pid, Proc3#proc.pid),
-
-    wait_idle_count(1),
-
-    % After 3rd client stop there should be 2 idle
-    % untagged procs
-    ?assertEqual(ok, stop_client(Client3)),
-    wait_idle_count(2),
-    ?assertEqual(0, tagged_idle_count()).
-
 stale_procs_are_cleaned(_) ->
     Client1 = spawn_client(),
     Client2 = spawn_client(),
@@ -527,7 +487,6 @@ teardown_config() ->
     config:delete("native_query_servers", "enable_erlang_query_server", false),
     config:delete("query_server_config", "os_process_limit", false),
     config:delete("query_server_config", "os_process_soft_limit", false),
-    config:delete("query_server_config", "db_tag", false),
     ok.
 
 spawn_client() ->

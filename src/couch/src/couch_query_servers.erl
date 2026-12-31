@@ -662,18 +662,7 @@ with_ddoc_proc(Db, #doc{id = DDocId, revs = {Start, [DiskRev | _]}} = DDoc, Fun)
     end.
 
 db_key(DbName) when is_binary(DbName) ->
-    Name = mem3:dbname(DbName),
-    case config:get("query_server_config", "db_tag", "name") of
-        "prefix" ->
-            case binary:split(Name, <<"/">>) of
-                [Prefix, _] when byte_size(Prefix) > 0 -> Prefix;
-                _ -> Name
-            end;
-        "none" ->
-            undefined;
-        _ ->
-            Name
-    end;
+    mem3:dbname(DbName);
 db_key(Db) ->
     db_key(couch_db:name(Db)).
 
@@ -1047,42 +1036,9 @@ force_utf8_test() ->
         NotOk
     ).
 
-db_key_test_() ->
-    {
-        foreach,
-        fun setup/0,
-        fun teardown/1,
-        [
-            ?TDEF_FE(t_db_key_default),
-            ?TDEF_FE(t_db_key_prefix),
-            ?TDEF_FE(t_db_key_none)
-        ]
-    }.
-
-setup() ->
-    meck:new(config, [passthrough]),
-    meck:expect(config, get, fun(_, _, Default) -> Default end),
-    ok.
-
-teardown(_) ->
-    meck:unload().
-
-t_db_key_default(_) ->
-    ?assertEqual(<<"foo">>, db_key(<<"foo">>)),
-    ?assertEqual(<<"foo/bar">>, db_key(<<"foo/bar">>)),
-    ?assertEqual(<<"foo/bar">>, db_key(<<"shards/00000000-3fffffff/foo/bar.1415960794">>)).
-
-t_db_key_prefix(_) ->
-    meck:expect(config, get, fun(_, "db_tag", _) -> "prefix" end),
-    ?assertEqual(<<"foo">>, db_key(<<"foo">>)),
-    ?assertEqual(<<"foo">>, db_key(<<"foo/bar">>)),
-    ?assertEqual(<<"foo">>, db_key(<<"shards/00000000-3fffffff/foo/bar.1415960794">>)),
-    ?assertEqual(<<"/foo">>, db_key(<<"/foo">>)).
-
-t_db_key_none(_) ->
-    meck:expect(config, get, fun(_, "db_tag", _) -> "none" end),
-    ?assertEqual(undefined, db_key(<<"foo">>)),
-    ?assertEqual(undefined, db_key(<<"foo/bar">>)),
-    ?assertEqual(undefined, db_key(<<"shards/00000000-3fffffff/foo/bar.1415960794">>)).
+db_key_test() ->
+    ?assertEqual(~"foo", db_key(~"foo")),
+    ?assertEqual(~"foo/bar", db_key(~"foo/bar")),
+    ?assertEqual(~"foo/bar", db_key(~"shards/00000000-3fffffff/foo/bar.1415960794")).
 
 -endif.
