@@ -577,7 +577,8 @@ source_delete_impl(#job{type = Type, source = #shard{name = Name} = Source, targ
         move ->
             % Mirror the checkpoint of the last topoff too
             [Target] = Targets,
-            ok = mem3_reshard_move:mirror_checkpoints(Source, Target);
+            ok = mem3_reshard_move:mirror_checkpoints(Source, Target),
+            ok = mem3_reshard_move:bump_update_seq(Source, Target);
         _ ->
             ok
     end,

@@ -97,6 +97,16 @@ handle_call({set_purge_infos_limit, Limit}, _From, Db) ->
     Db3 = commit_data(Db2),
     ok = couch_server:db_updated(Db3),
     {reply, ok, Db3};
+handle_call({bump_update_seq, Seq}, _From, Db) ->
+    case Seq > couch_db_engine:get_update_seq(Db) of
+        true ->
+            {ok, Db2} = couch_db_engine:set_update_seq(Db, Seq),
+            Db3 = commit_data(Db2),
+            ok = couch_server:db_updated(Db3),
+            {reply, ok, Db3};
+        false ->
+            {reply, ok, Db}
+    end;
 handle_call({set_time_seq, TSeq}, _From, Db) ->
     {ok, Db1} = couch_db_engine:set_time_seq(Db, TSeq),
     {ok, Db2} = couch_db_engine:commit_data(Db1#db{time_seq = TSeq}),
