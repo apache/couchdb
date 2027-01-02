@@ -22,7 +22,9 @@
     delete_target/1,
     notify_updated/1,
     push_from_peers/1,
-    db_uuid/1
+    db_uuid/1,
+    bump_update_seq/2,
+    bump_update_seq_rpc/2
 ]).
 
 -include_lib("couch/include/couch_db.hrl").
@@ -185,6 +187,18 @@ push_from_peers(#shard{name = TgtName, node = TgtNode}) ->
         end,
         [S || #shard{node = Node} = S <- Shards, Node =/= TgtNode]
     ).
+
+% Ensure source seq always stays strictly behind target seq. Bump the target
+% sequence artifically.
+-spec bump_update_seq(#shard{}, #shard{}) -> ok.
+bump_update_seq(#shard{name = SrcName}, #shard{name = TgtName, node = TgtNode}) ->
+    SrcSeq = couch_util:with_db(SrcName, fun couch_db:get_update_seq/1),
+    ok = rpc_call(TgtNode, ?MODULE, bump_update_seq_rpc, [TgtName, SrcSeq + 1]).
+
+% RPC callback of the above
+-spec bump_update_seq_rpc(binary(), non_neg_integer()) -> ok.
+bump_update_seq_rpc(DbName, Seq) ->
+    couch_util:with_db(DbName, fun(Db) -> couch_db:bump_update_seq(Db, Seq) end).
 
 % RPC callback for the uuids on the target
 -spec db_uuid(binary()) -> binary().

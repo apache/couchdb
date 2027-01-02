@@ -71,6 +71,7 @@ defmodule ReshardMoveTest do
     source_uuid = shard_uuid(source, shard_name(db, range))
     other_uuid = shard_uuid(other, shard_name(db, range))
     assert source_uuid != other_uuid
+    source_seq = shard_seq(source, shard_name(db, range))
 
     resp = post_move_job(db, source, range, target)
     assert resp.status_code == 201
@@ -113,6 +114,9 @@ defmodule ReshardMoveTest do
     same_uuid = shard_uuid(target, shard) == source_uuid
     assert same_uuid == (file_copy == "true")
     assert shard_uuid(other, shard) == other_uuid
+
+    # The target is above the last sequence of the source
+    assert shard_seq(target, shard) > source_seq
 
     # Every node returns the same docs, view rows, local doc and purge
     expected_docs = @docs + @new_docs + 1 - 1
@@ -232,6 +236,13 @@ defmodule ReshardMoveTest do
     assert resp.status_code == 200
     assert is_binary(resp.body["uuid"])
     resp.body["uuid"]
+  end
+
+  defp shard_seq(node, shard) do
+    resp = Couch.get("/_node/#{node}/#{URI.encode_www_form(shard)}")
+    assert resp.status_code == 200
+    assert is_integer(resp.body["update_seq"])
+    resp.body["update_seq"]
   end
 
   defp db_info(url, db) do

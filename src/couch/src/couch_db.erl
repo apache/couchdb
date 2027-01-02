@@ -50,6 +50,7 @@
     get_revs_limit/1,
     get_security/1,
     get_update_seq/1,
+    bump_update_seq/2,
     get_user_ctx/1,
     get_uuid/1,
     get_purge_seq/1,
@@ -567,6 +568,10 @@ get_committed_update_seq(#db{committed_update_seq = Seq}) ->
 
 get_update_seq(#db{} = Db) ->
     couch_db_engine:get_update_seq(Db).
+
+bump_update_seq(#db{main_pid = Pid} = Db, Seq) when is_integer(Seq) ->
+    check_is_admin(Db),
+    gen_server:call(Pid, {bump_update_seq, Seq}, infinity).
 
 get_user_ctx(#db{user_ctx = UserCtx}) ->
     UserCtx;

@@ -13,6 +13,7 @@
 -module(couch_db_tests).
 
 -include_lib("couch/include/couch_eunit.hrl").
+-include_lib("couch/include/couch_db.hrl").
 
 -define(TIMEOUT, 120).
 
@@ -83,6 +84,7 @@ open_db_test_() ->
                 [
                     fun should_create_db_if_missing/1,
                     fun should_open_db_if_exists/1,
+                    fun should_bump_update_seq/1,
                     fun locking_should_work/1
                 ]
             }
@@ -183,6 +185,26 @@ should_open_db_if_exists(DbName) ->
         ok = couch_db:close(Db),
         {ok, After} = couch_server:all_databases(),
         ?assert(lists:member(DbName, After))
+    end).
+
+should_bump_update_seq(DbName) ->
+    ?_test(begin
+        {ok, Db} = couch_db:create(DbName, [?ADMIN_CTX]),
+        {ok, _} = couch_db:update_doc(Db, #doc{id = ~"a"}, []),
+        ok = couch_db:bump_update_seq(Db, 7),
+        % Bump up only
+        ok = couch_db:bump_update_seq(Db, 3),
+        {ok, Db1} = couch_db:reopen(Db),
+        ?assertEqual(7, couch_db:get_update_seq(Db1)),
+        % After compaction we keep the bumped seq
+        {ok, _} = couch_db:start_compact(Db1),
+        ok = couch_db:wait_for_compaction(Db1),
+        {ok, Db2} = couch_db:reopen(Db1),
+        ?assertEqual(7, couch_db:get_update_seq(Db2)),
+        {ok, _} = couch_db:update_doc(Db2, #doc{id = ~"b"}, []),
+        {ok, Db3} = couch_db:reopen(Db2),
+        ?assertEqual(8, couch_db:get_update_seq(Db3)),
+        ok = couch_db:close(Db3)
     end).
 
 locking_should_work(DbName) ->
