@@ -375,6 +375,45 @@ static JSValue js_gc(JSContext* cx, JSValueConst this_val, int argc, JSValueCons
     return JS_UNDEFINED;
 }
 
+// Recursively freeze a value which came straight from JSON.parse(). That means
+// we only have a tree of plain objects and arrays: there are no cycles, symbol
+// keys, accessors or functions to worry about.
+//
+// Return 0 on success and -1 if there is a pending exception.
+//
+static int freeze_json(JSContext* cx, JSValueConst obj) {
+  JSPropertyEnum *tab;
+  uint32_t len;
+  int res;
+  const int flags = JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_WRITABLE | JS_PROP_THROW;
+
+  if (!JS_IsObject(obj)) {
+    return 0;
+  }
+  // Not using JS_GPN_ENUM_ONLY so we freeze the non-enumerable properties
+  // as well e.g. array length
+  if (JS_GetOwnPropertyNames(cx, &tab, &len, obj, JS_GPN_STRING_MASK) < 0) {
+    return -1;
+  }
+  res = JS_PreventExtensions(cx, obj);
+  for (uint32_t i = 0; res >= 0 && i < len; i++) {
+    // Only clears the configurable and writable flags, the value stays as it is
+    res = JS_DefineProperty(cx, obj, tab[i].atom, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, flags);
+    if (res >= 0) {
+      JSValue val = JS_GetProperty(cx, obj, tab[i].atom);
+      res = JS_IsException(val) ? -1 : freeze_json(cx, val);
+      JS_FreeValue(cx, val);
+    }
+  }
+  JS_FreePropertyEnum(cx, tab, len);
+  return res < 0 ? -1 : 0;
+}
+
+static JSValue js_freeze_json(JSContext* cx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    return freeze_json(cx, argv[0]) < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
 static void free_cx(JSContext* cx) {
   if (cx == NULL) {
     return;
@@ -422,6 +461,7 @@ static JSContext* reset_cx(const couch_args* args, JSContext *cx) {
   JS_SetPropertyStr(cx, global, "readline", JS_NewCFunction(cx, js_readline,"readline", 0));
   JS_SetPropertyStr(cx, global, "gc",       JS_NewCFunction(cx, js_gc,      "gc",       0));
   JS_SetPropertyStr(cx, global, "evalcx",   JS_NewCFunction(cx, js_evalcx,  "evalcx",   3));
+  JS_SetPropertyStr(cx, global, "freezeJson", JS_NewCFunction(cx, js_freeze_json, "freezeJson", 1));
 
   obj = JS_ReadObject(cx, bytecode, bytecode_size,  JS_READ_OBJ_BYTECODE);
   if (JS_IsException(obj)) {
@@ -474,6 +514,9 @@ int main(int argc, const char* argv[])
 {
     JSContext* view_cx = NULL;
     JSContext* ddoc_cx = NULL;
+    // Has view_cx run anything since it was built? If not we don't have to
+    // replace it on reset.
+    int view_cx_used = 0;
 
     couch_args args = {.stack_size = DEFAULT_STACK_SIZE};
     parse_args(argc, argv, &args);
@@ -497,7 +540,10 @@ int main(int argc, const char* argv[])
       line[--len] = '\0'; // don't care about the last \n so shorten the string
       switch (parse_command(line, len)) {
           case CMD_RESET:
-            view_cx = reset_cx(&args, view_cx);
+            if (view_cx == NULL || view_cx_used) {
+              view_cx = reset_cx(&args, view_cx);
+              view_cx_used = 0;
+            }
             do_continue = dispatch(view_cx, line, len);
             break;
           case CMD_DDOC:
@@ -510,6 +556,7 @@ int main(int argc, const char* argv[])
             if (view_cx == NULL) {
               view_cx = reset_cx(&args, NULL);
             }
+            view_cx_used = 1;
             do_continue = dispatch(view_cx, line, len);
             break;
          case CMD_EMPTY:

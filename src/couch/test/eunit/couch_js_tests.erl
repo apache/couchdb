@@ -29,7 +29,9 @@ couch_js_test_() ->
             with([
                 ?TDEF(should_create_sandbox),
                 ?TDEF(should_reset_properly),
+                ?TDEF(should_reset_shared_helpers),
                 ?TDEF(should_freeze_doc_object),
+                ?TDEF(should_freeze_nested_doc_values),
                 ?TDEF(should_emit_error_details),
                 ?TDEF(should_log_error_details),
                 ?TDEF(should_roundtrip_utf8),
@@ -96,6 +98,19 @@ should_reset_properly(_) ->
     ?assertEqual([[[0, null]]], Result3),
     couch_query_servers:ret_os_process(Proc).
 
+should_reset_shared_helpers(_) ->
+    % JSON is outside of the sandbox, so we only get rid of this with a new context
+    Src = <<"function(doc) {emit(JSON.foo, null); JSON.foo = 43;}">>,
+    Proc = couch_query_servers:get_os_process(<<"javascript">>),
+    Map = fun() ->
+        true = prompt(Proc, [<<"reset">>]),
+        true = prompt(Proc, [<<"add_fun">>, Src]),
+        prompt(Proc, [<<"map_doc">>, {[]}])
+    end,
+    ?assertEqual([[[null, null]]], Map()),
+    ?assertEqual([[[null, null]]], Map()),
+    couch_query_servers:ret_os_process(Proc).
+
 %% erlfmt-ignore
 should_freeze_doc_object(_) ->
     Src = <<"
@@ -113,6 +128,37 @@ should_freeze_doc_object(_) ->
     ?assertEqual([[[null, 1041], [null, 1041]]], Result1),
     Result2 = prompt(Proc, [<<"map_doc">>, Doc]),
     ?assertEqual([[[null, 1041], [null, 1041]]], Result2),
+    couch_query_servers:ret_os_process(Proc).
+
+%% erlfmt-ignore
+should_freeze_nested_doc_values(_) ->
+    Src = <<"
+        function(doc) {
+            var parts = {
+                doc: doc,
+                obj: doc.obj,
+                obj_in_obj: doc.obj.inner,
+                arr: doc.arr,
+                obj_in_arr: doc.arr[1],
+                arr_in_arr: doc.arr[2],
+                empty: doc.empty
+            };
+            var not_frozen = Object.keys(parts).filter(function(name) {
+                return !Object.isFrozen(parts[name]);
+            });
+            emit(not_frozen, doc);
+        }
+    ">>,
+    Proc = couch_query_servers:get_os_process(<<"javascript">>),
+    true = prompt(Proc, [<<"add_fun">>, Src]),
+    Doc = {[
+        {<<"obj">>, {[{<<"x">>, 1}, {<<"inner">>, {[{<<"y">>, 1}]}}]}},
+        {<<"arr">>, [1, {[{<<"z">>, 1}]}, [1]]},
+        {<<"empty">>, {[]}},
+        {<<"none">>, null}
+    ]},
+    NotFrozen = [],
+    ?assertEqual([[[NotFrozen, Doc]]], prompt(Proc, [<<"map_doc">>, Doc])),
     couch_query_servers:ret_os_process(Proc).
 
 %% erlfmt-ignore
