@@ -28,7 +28,15 @@
 
     :param db: Database name
     :<header Content-Type: :mimetype:`application/json`
+    :<header Accept: - :mimetype:`application/json`
+                     - :mimetype:`application/jsonl`
     :>header Content-Type: - :mimetype:`application/json`
+                           - :mimetype:`application/jsonl`
+    :>header X-Couch-Total-Rows: Same as ``total_rows``. Only for
+      :ref:`JSONL responses <api/ddoc/view/jsonl>`
+    :>header X-Couch-Offset: Same as ``offset``. Only for JSONL responses
+    :>header X-Couch-Update-Seq: Same as ``update_seq``. Only for JSONL
+      responses
 
     :code 200: Request completed successfully
     :code 401: Unauthorized request to a protected API

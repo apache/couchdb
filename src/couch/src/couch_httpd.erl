@@ -36,6 +36,7 @@
     send_chunked_error/2
 ]).
 -export([send_json/2, send_json/3, send_json/4, last_chunk/1, parse_multipart_request/3]).
+-export([preferred_response_type/1]).
 -export([accepted_encodings/1, handle_request_int/5, validate_referer/1, validate_ctype/2]).
 -export([http_1_0_keep_alive/2]).
 -export([validate_host/1]).
@@ -608,6 +609,14 @@ accepted_encodings(#httpd{mochi_req = MochiReq}) ->
             throw(unacceptable_encoding);
         EncList ->
             EncList
+    end.
+
+% Pick between JSON and JSONL based on the Accept header. JSON wins ties and is
+% used when the header is missing, invalid, or matches neither type.
+preferred_response_type(#httpd{mochi_req = MochiReq}) ->
+    case MochiReq:accepted_content_types(["application/json", "application/jsonl"]) of
+        ["application/jsonl" | _] -> rt_jsonl;
+        _ -> rt_json
     end.
 
 serve_file(Req, RelativePath, DocumentRoot) ->

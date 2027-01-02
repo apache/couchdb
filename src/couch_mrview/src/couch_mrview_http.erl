@@ -344,13 +344,21 @@ filtered_view_cb(Obj, Acc) ->
 view_cb({error, Reason}, #vacc{resp = undefined} = Acc) ->
     {ok, Resp} = chttpd:send_error(Acc#vacc.req, Reason),
     {ok, Acc#vacc{resp = Resp}};
+view_cb({meta, Meta}, #vacc{resp = undefined, response_type = rt_jsonl} = Acc) ->
+    % Sent as headers when the response starts
+    {ok, Acc#vacc{meta = Meta}};
+view_cb(complete, #vacc{resp = undefined, response_type = rt_jsonl} = Acc) ->
+    % Nothing in view
+    Headers = [{"Cache-Control", "must-revalidate"} | response_headers(Acc)],
+    {ok, Resp} = chttpd:send_response(Acc#vacc.req, 200, Headers, <<>>),
+    {ok, Acc#vacc{resp = Resp}};
 view_cb(complete, #vacc{resp = undefined} = Acc) ->
     % Nothing in view
     {ok, Resp} = chttpd:send_json(Acc#vacc.req, 200, {[{rows, []}]}),
     {ok, Acc#vacc{resp = Resp}};
 view_cb(Msg, #vacc{resp = undefined} = Acc) ->
     %% Start response
-    Headers = [],
+    Headers = response_headers(Acc),
     {ok, Resp} = chttpd:start_delayed_json_response(Acc#vacc.req, 200, Headers),
     view_cb(Msg, Acc#vacc{resp = Resp, should_close = true});
 %% ---------------------------------------------------
@@ -360,6 +368,18 @@ view_cb(Msg, #vacc{resp = undefined} = Acc) ->
 view_cb({error, Reason}, #vacc{resp = Resp} = Acc) ->
     {ok, Resp1} = chttpd:send_delayed_error(Resp, Reason),
     {ok, Acc#vacc{resp = Resp1}};
+%% JSONL has one row per line and no enclosing object.
+view_cb({meta, _Meta}, #vacc{response_type = rt_jsonl} = Acc) ->
+    % sorted=false and a row arrived before meta, too late to send headers
+    {ok, Acc};
+view_cb({row, Row}, #vacc{response_type = rt_jsonl} = Acc) ->
+    Chunk = [prepend_val(Acc), row_to_json(Row)],
+    maybe_flush_response(Acc#vacc{row_sent = true}, Chunk, iolist_size(Chunk));
+view_cb(complete, #vacc{response_type = rt_jsonl, resp = Resp, buffer = Buf} = Acc) ->
+    {ok, Resp1} = chttpd:send_delayed_chunk(Resp, Buf),
+    % This also sends the newline that terminates the last row
+    {ok, Resp2} = chttpd:end_delayed_json_response(Resp1),
+    {ok, Acc#vacc{resp = Resp2}};
 view_cb(complete, #vacc{resp = Resp, buffer = Buf, threshold = Max} = Acc) ->
     % Finish view output and possibly end the response
     {ok, Resp1} = chttpd:close_delayed_json_object(Resp, Buf, "\r\n]}", Max),
@@ -417,17 +437,35 @@ view_cb({row, Row}, #vacc{meta_sent = true} = Acc) ->
 maybe_flush_response(#vacc{bufsize = Size, threshold = Max} = Acc, Data, Len) when
     Size > 0 andalso (Size + Len) > Max
 ->
-    #vacc{buffer = Buffer, resp = Resp} = Acc,
+    #vacc{buffer = Buffer, resp = Resp, response_type = ResponseType} = Acc,
     {ok, R1} = chttpd:send_delayed_chunk(Resp, Buffer),
-    {ok, Acc#vacc{prepend = ",\r\n", buffer = Data, bufsize = Len, resp = R1}};
+    {ok, Acc#vacc{prepend = row_separator(ResponseType), buffer = Data, bufsize = Len, resp = R1}};
 maybe_flush_response(Acc0, Data, Len) ->
-    #vacc{buffer = Buf, bufsize = Size} = Acc0,
+    #vacc{buffer = Buf, bufsize = Size, response_type = ResponseType} = Acc0,
     Acc = Acc0#vacc{
-        prepend = ",\r\n",
+        prepend = row_separator(ResponseType),
         buffer = [Buf | Data],
         bufsize = Size + Len
     },
     {ok, Acc}.
+
+row_separator(rt_json) -> ",\r\n";
+row_separator(rt_jsonl) -> "\r\n".
+
+response_headers(#vacc{response_type = rt_json}) ->
+    [];
+response_headers(#vacc{response_type = rt_jsonl, meta = Meta}) ->
+    [{"Content-Type", "application/jsonl"}] ++
+        meta_header("X-Couch-Total-Rows", total, Meta) ++
+        meta_header("X-Couch-Offset", offset, Meta) ++
+        meta_header("X-Couch-Update-Seq", update_seq, Meta).
+
+meta_header(Name, Key, Meta) ->
+    case couch_util:get_value(Key, Meta) of
+        undefined -> [];
+        null -> [];
+        Value -> [{Name, couch_util:to_list(Value)}]
+    end.
 
 prepend_val(#vacc{prepend = Prepend}) ->
     case Prepend of

@@ -88,7 +88,22 @@ view_test_() ->
                     ?TDEF_FE(t_view_map_reduce_with_single_keys),
                     ?TDEF_FE(t_view_map_reduce_with_single_keys_and_group),
                     ?TDEF_FE(t_view_map_reduce_with_keys),
-                    ?TDEF_FE(t_view_map_reduce_with_keys_and_group)
+                    ?TDEF_FE(t_view_map_reduce_with_keys_and_group),
+                    ?TDEF_FE(t_view_jsonl),
+                    ?TDEF_FE(t_view_jsonl_small_buffer),
+                    ?TDEF_FE(t_view_jsonl_buffered_response),
+                    ?TDEF_FE(t_view_jsonl_no_rows),
+                    ?TDEF_FE(t_view_jsonl_reduce),
+                    ?TDEF_FE(t_view_jsonl_meta_headers),
+                    ?TDEF_FE(t_view_jsonl_meta_headers_no_rows),
+                    ?TDEF_FE(t_view_jsonl_meta_headers_reduce),
+                    ?TDEF_FE(t_view_json_no_meta_headers),
+                    ?TDEF_FE(t_view_jsonl_post),
+                    ?TDEF_FE(t_view_jsonl_unsorted),
+                    ?TDEF_FE(t_partition_jsonl),
+                    ?TDEF_FE(t_view_json_preferred),
+                    ?TDEF_FE(t_view_queries_stay_json),
+                    ?TDEF_FE(t_non_view_stays_json)
                 ]
             }
         }
@@ -117,7 +132,12 @@ all_docs_test_() ->
                     ?TDEF_FE(t_all_docs_with_limit),
                     ?TDEF_FE(t_all_docs_with_skip),
                     ?TDEF_FE(t_all_docs_with_limit_and_skip),
-                    ?TDEF_FE(t_all_docs_with_configured_query_limit)
+                    ?TDEF_FE(t_all_docs_with_configured_query_limit),
+                    ?TDEF_FE(t_all_docs_jsonl),
+                    ?TDEF_FE(t_all_docs_jsonl_meta_headers_keys),
+                    ?TDEF_FE(t_all_docs_jsonl_post),
+                    ?TDEF_FE(t_design_docs_jsonl),
+                    ?TDEF_FE(t_local_docs_jsonl)
                 ]
             }
         }
@@ -436,6 +456,167 @@ t_all_docs_with_configured_query_limit(Db) ->
         Res
     ).
 
+t_view_jsonl(Db) ->
+    assert_jsonl_abc(url(Db, "_design/ddoc/_view/map")).
+
+t_view_jsonl_small_buffer(Db) ->
+    % Every row goes over the threshold and is flushed on its own
+    config:set("chttpd", "chunked_response_buffer", "1", false),
+    try
+        assert_jsonl_abc(url(Db, "_design/ddoc/_view/map"))
+    after
+        config:delete("chttpd", "chunked_response_buffer", false)
+    end.
+
+t_view_jsonl_buffered_response(Db) ->
+    assert_jsonl_abc(url(Db, "_design/ddoc/_view/map", "buffer_response=true")).
+
+t_view_jsonl_no_rows(Db) ->
+    Url = url(Db, "_design/ddoc/_view/map", "key=%22nope%22"),
+    ?assertEqual({200, "application/jsonl", <<>>}, req_accept(Url, "application/jsonl")).
+
+t_view_jsonl_reduce(Db) ->
+    Url = url(Db, "_design/ddoc/_view/map_reduce"),
+    {Code, Type, Body} = req_accept(Url, "application/jsonl"),
+    ?assertEqual({200, "application/jsonl"}, {Code, Type}),
+    ?assertEqual([#{<<"key">> => null, <<"value">> => 6}], decode_jsonl(Body)).
+
+t_view_jsonl_meta_headers(Db) ->
+    Path = "_design/ddoc/_view/map",
+    ?assertEqual({~"3", ~"1", undefined}, meta_headers(url(Db, Path, "skip=1"))),
+    {_, _, Seq} = meta_headers(url(Db, Path, "update_seq=true")),
+    {200, #{<<"update_seq">> := JsonSeq}} = req(get, url(Db, Path, "update_seq=true")),
+    ?assert(is_binary(Seq)),
+    ?assertEqual(seq_num(JsonSeq), seq_num(Seq)).
+
+t_view_jsonl_meta_headers_no_rows(Db) ->
+    Url = url(Db, "_design/ddoc/_view/map", "key=%22nope%22"),
+    ?assertEqual({~"3", ~"3", undefined}, meta_headers(Url)).
+
+t_view_jsonl_meta_headers_reduce(Db) ->
+    Url = url(Db, "_design/ddoc/_view/map_reduce"),
+    ?assertEqual({undefined, undefined, undefined}, meta_headers(Url)).
+
+t_view_json_no_meta_headers(Db) ->
+    Url = url(Db, "_design/ddoc/_view/map"),
+    ?assertEqual({undefined, undefined, undefined}, meta_headers(Url, "application/json")).
+
+t_view_jsonl_post(Db) ->
+    Url = url(Db, "_design/ddoc/_view/map"),
+    {Code, Type, Body} = post_jsonl(Url, #{<<"keys">> => [<<"a">>, <<"c">>]}),
+    ?assertEqual({200, "application/jsonl"}, {Code, Type}),
+    ?assertMatch([#{<<"id">> := <<"a">>}, #{<<"id">> := <<"c">>}], decode_jsonl(Body)).
+
+t_view_jsonl_unsorted(Db) ->
+    % Whether meta or the first row arrives first is a race, so don't check
+    % the metadata headers here
+    Url = url(Db, "_design/ddoc/_view/map", "sorted=false"),
+    {Code, Type, Body} = req_accept(Url, "application/jsonl"),
+    ?assertEqual({200, "application/jsonl"}, {Code, Type}),
+    Ids = [Id || #{<<"id">> := Id} <- decode_jsonl(Body)],
+    ?assertEqual([<<"a">>, <<"b">>, <<"c">>], lists:sort(Ids)).
+
+t_partition_jsonl(_) ->
+    Db = ?tempdb(),
+    {201, _} = req(put, url(Db) ++ "?partitioned=true"),
+    try
+        Docs = [#{<<"_id">> => Id, <<"key">> => Id} || Id <- [<<"p:a">>, <<"p:b">>, <<"q:c">>]],
+        {201, _} = req(post, url(Db, "_bulk_docs"), #{<<"docs">> => Docs}),
+        ok = create_ddoc(Db),
+        lists:foreach(
+            fun(Path) ->
+                {Code, Type, Body} = req_accept(url(Db, Path), "application/jsonl"),
+                ?assertEqual({200, "application/jsonl"}, {Code, Type}),
+                ?assertMatch(
+                    [#{<<"id">> := <<"p:a">>}, #{<<"id">> := <<"p:b">>}],
+                    decode_jsonl(Body)
+                )
+            end,
+            ["_partition/p/_all_docs", "_partition/p/_design/ddoc/_view/map"]
+        )
+    after
+        fabric:delete_db(Db)
+    end.
+
+t_all_docs_jsonl_post(Db) ->
+    Url = url(Db, "_all_docs"),
+    {Code, Type, Body} = post_jsonl(Url, #{<<"keys">> => [<<"c">>, <<"nope">>]}),
+    ?assertEqual({200, "application/jsonl"}, {Code, Type}),
+    ?assertMatch(
+        [
+            #{<<"id">> := <<"c">>},
+            #{<<"key">> := <<"nope">>, <<"error">> := <<"not_found">>}
+        ],
+        decode_jsonl(Body)
+    ).
+
+t_design_docs_jsonl(Db) ->
+    {Code, Type, Body} = req_accept(url(Db, "_design_docs"), "application/jsonl"),
+    ?assertEqual({200, "application/jsonl"}, {Code, Type}),
+    ?assertMatch([#{<<"id">> := <<"_design/ddoc">>}], decode_jsonl(Body)).
+
+t_local_docs_jsonl(Db) ->
+    {201, _} = req(put, url(Db, "_local/foo"), #{<<"x">> => 1}),
+    {Code, Type, Body} = req_accept(url(Db, "_local_docs"), "application/jsonl"),
+    ?assertEqual({200, "application/jsonl"}, {Code, Type}),
+    ?assertMatch([#{<<"id">> := <<"_local/foo">>}], decode_jsonl(Body)).
+
+t_all_docs_jsonl_meta_headers_keys(Db) ->
+    % offset is null in the JSON response
+    Url = url(Db, "_all_docs", "keys=%5B%22a%22%5D"),
+    ?assertEqual({~"4", undefined, undefined}, meta_headers(Url)).
+
+t_view_json_preferred(Db) ->
+    Url = url(Db, "_design/ddoc/_view/map"),
+    lists:foreach(
+        fun(Accept) ->
+            {Code, Type, Body} = req_accept(Url, Accept),
+            ?assertEqual({200, "application/json"}, {Code, Type}),
+            ?assertMatch(
+                #{<<"total_rows">> := 3, <<"rows">> := [_, _, _]},
+                jiffy:decode(Body, [return_maps])
+            )
+        end,
+        ["*/*", "text/html", "application/json, application/jsonl;q=0.5", "a;q=bad"]
+    ).
+
+t_view_queries_stay_json(Db) ->
+    Headers = [?CONTENT_JSON, ?AUTH, {"Accept", "application/jsonl"}],
+    Body = jiffy:encode(#{<<"queries">> => [#{}, #{<<"limit">> => 1}]}),
+    Url = url(Db, "_design/ddoc/_view/map/queries"),
+    {ok, Code, RespHeaders, Res} = test_request:request(post, Url, Headers, Body),
+    ?assertEqual(200, Code),
+    ?assertEqual("application/json", content_type(RespHeaders)),
+    ?assertMatch(
+        #{<<"results">> := [#{<<"rows">> := [_, _, _]}, #{<<"rows">> := [_]}]},
+        jiffy:decode(Res, [return_maps])
+    ).
+
+t_non_view_stays_json(Db) ->
+    {Code, Type, _} = req_accept(url(Db), "application/jsonl"),
+    ?assertEqual({200, "application/json"}, {Code, Type}).
+
+t_all_docs_jsonl(Db) ->
+    {Code, Type, Body} = req_accept(url(Db, "_all_docs"), "application/jsonl"),
+    ?assertEqual({200, "application/jsonl"}, {Code, Type}),
+    ?assertMatch(
+        [
+            #{<<"id">> := <<"_design/ddoc">>},
+            #{<<"id">> := <<"a">>},
+            #{<<"id">> := <<"b">>},
+            #{<<"id">> := <<"c">>}
+        ],
+        decode_jsonl(Body)
+    ).
+
+assert_jsonl_abc(Url) ->
+    {Code, Type, Body} = req_accept(Url, "application/jsonl"),
+    ?assertEqual({200, "application/jsonl"}, {Code, Type}),
+    ?assertMatch(
+        [#{<<"id">> := <<"a">>}, #{<<"id">> := <<"b">>}, #{<<"id">> := <<"c">>}],
+        decode_jsonl(Body)
+    ).
+
 %%%%%%%%%%%%%%%%%%%% Utility Functions %%%%%%%%%%%%%%%%%%%%
 url(Db) ->
     Addr = config:get("chttpd", "bind_address", "127.0.0.1"),
@@ -465,6 +646,38 @@ create_ddoc(Db) ->
         {201, _} -> ok;
         Error -> error({failed_to_create_ddocs, Db, Error})
     end.
+
+req_accept(Url, Accept) ->
+    {ok, Code, Headers, Body} = test_request:request(get, Url, [?AUTH, {"Accept", Accept}]),
+    {Code, content_type(Headers), Body}.
+
+meta_headers(Url) ->
+    meta_headers(Url, "application/jsonl").
+
+meta_headers(Url, Accept) ->
+    {ok, 200, Headers, _} = test_request:request(get, Url, [?AUTH, {"Accept", Accept}]),
+    {
+        proplists:get_value(~"x-couch-total-rows", Headers),
+        proplists:get_value(~"x-couch-offset", Headers),
+        proplists:get_value(~"x-couch-update-seq", Headers)
+    }.
+
+seq_num(Seq) ->
+    hd(binary:split(Seq, ~"-")).
+
+content_type(Headers) ->
+    couch_util:to_list(proplists:get_value(~"content-type", Headers)).
+
+post_jsonl(Url, Body) ->
+    Headers = [?CONTENT_JSON, ?AUTH, {"Accept", "application/jsonl"}],
+    {ok, Code, RespHeaders, Res} = test_request:request(post, Url, Headers, jiffy:encode(Body)),
+    {Code, content_type(RespHeaders), Res}.
+
+% Strict: every line, including the last, is one JSON value ending in a newline
+decode_jsonl(Body) ->
+    Lines = binary:split(Body, <<"\n">>, [global]),
+    ?assertEqual(<<>>, lists:last(Lines)),
+    [jiffy:decode(Line, [return_maps]) || Line <- lists:droplast(Lines)].
 
 req(Method, Url) ->
     Headers = [?CONTENT_JSON, ?AUTH],

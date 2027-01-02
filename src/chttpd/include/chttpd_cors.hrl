@@ -62,8 +62,11 @@
     "accept-ranges",
     "etag",
     "server",
+    "x-couch-offset",
     "x-couch-request-id",
+    "x-couch-total-rows",
     "x-couch-update-newrev",
+    "x-couch-update-seq",
     "x-couchdb-body-time"
 ]).
 

@@ -26,6 +26,7 @@
     :param view: View function name
 
     :<header Accept: - :mimetype:`application/json`
+                     - :mimetype:`application/jsonl`
                      - :mimetype:`text/plain`
 
     :query boolean conflicts: Include `conflicts` information in response.
@@ -90,9 +91,15 @@
       reflects. Default is ``false``.
 
     :>header Content-Type: - :mimetype:`application/json`
+                           - :mimetype:`application/jsonl`
                            - :mimetype:`text/plain; charset=utf-8`
     :>header ETag: Response signature
     :>header Transfer-Encoding: ``chunked``
+    :>header X-Couch-Total-Rows: Same as ``total_rows``. Only for
+      :ref:`JSONL responses <api/ddoc/view/jsonl>`
+    :>header X-Couch-Offset: Same as ``offset``. Only for JSONL responses
+    :>header X-Couch-Update-Seq: Same as ``update_seq``. Only for JSONL
+      responses
 
     :>json number offset: Offset where the document list started.
     :>json array rows: Array of view row objects. By default the information
@@ -153,6 +160,7 @@
 .. versionchanged:: 2.0.0 added ``sorted`` parameter
 .. versionchanged:: 2.1.0 added ``stable`` and ``update`` parameters
 .. versionchanged:: 3.3.1 treat single-element ``keys`` as ``key``
+.. versionchanged:: 3.6 added :ref:`JSONL responses <api/ddoc/view/jsonl>`
 
 .. warning::
     Using the ``attachments`` parameter to include attachments in view results
@@ -844,6 +852,73 @@ To omit some records you may use ``skip`` query parameter:
     pagination. Read :ref:`pagination recipe <views/pagination>` why it's so
     and how to make it better.
 
+.. _api/ddoc/view/jsonl:
+
+Rows as JSON Lines
+============================
+
+.. versionadded:: 3.6
+
+By default, rows are returned as an array in keyed by ``rows`` in one JSON object. The client
+has to wait for the the full object to be able to parse and access the rows.
+To process rows immediately, one can request the rows as JSONL (`_JSON Lines`) by sending an ``Accept``
+header with the value ``application/jsonl``:
+
+**Request**:
+
+.. code-block:: http
+
+    GET /recipes/_design/ingredients/_view/by_name HTTP/1.1
+    Accept: application/jsonl
+    Host: localhost:5984
+
+**Response**:
+
+.. code-block:: http
+
+    HTTP/1.1 200 OK
+    Cache-Control: must-revalidate
+    Content-Type: application/jsonl
+    Date: Wed, 23 Dec 2026 09:32:01 GMT
+    Server: CouchDB (Erlang/OTP)
+    Transfer-Encoding: chunked
+    X-Couch-Offset: 0
+    X-Couch-Total-Rows: 3
+
+    {"id":"SpaghettiWithMeatballs","key":"meatballs","value":1}
+    {"id":"SpaghettiWithMeatballs","key":"spaghetti","value":1}
+    {"id":"SpaghettiWithMeatballs","key":"tomato sauce","value":1}
+
+Each line is one row and ends with a newline. If there are no rows, the response
+body is empty.
+
+The other fields of the JSON response are sent as headers:
+
+- ``X-Couch-Total-Rows``: the value of ``total_rows``
+- ``X-Couch-Offset``: the value of ``offset``
+- ``X-Couch-Update-Seq``: the value of ``update_seq``, if requested with
+  ``update_seq=true``
+
+A header is left out if the JSON response would not have the field or its value
+would be ``null``. For example, reduce views have no ``total_rows`` or
+``offset``. Do not rely on any of these headers being present with ``sorted=false``.
+
+JSONL is supported for views and for :ref:`/{db}/_all_docs <api/db/all_docs>`
+for :method:`GET` and :method:`POST`. JSON is the default response if ``application/jsonl``
+is not in the ``Accept`` header or if the ``Accept`` header is ``*/*``.
+:ref:`Multiple queries <api/ddoc/view/multiple_queries>` always return JSON.
+
+.. note::
+    If an error occurs before the first row is sent, CouchDB returns the usual
+    JSON error response, so check the status code before reading rows.
+
+.. note::
+    JSONL responses end with the last row or an empty body. There is no way of knowing
+    if a JSONL response is complete or was interrupted other than comparing
+    received rows with the ``X-Couch-Total-Rows`` (if present, see above).
+
+.. _JSON Lines: https://jsonlines.org/
+
 .. _api/ddoc/view/multiple_queries:
 
 Sending multiple queries to a view
@@ -855,7 +930,8 @@ Sending multiple queries to a view
     :synopsis: Returns results for the specified queries
 
     Executes multiple specified view queries against the view function
-    from the specified design document.
+    from the specified design document. The response is always JSON,
+    :ref:`JSONL <api/ddoc/view/jsonl>` is not supported.
 
     :param db: Database name
     :param ddoc: Design document name
