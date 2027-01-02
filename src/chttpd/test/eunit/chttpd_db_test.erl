@@ -65,6 +65,8 @@ all_test_() ->
                     ?TDEF_FE(t_return_409_for_del_att_without_rev, ?TIMEOUT),
                     ?TDEF_FE(t_return_200_for_del_att_with_rev, ?TIMEOUT),
                     ?TDEF_FE(t_return_409_for_put_att_nonexistent_rev, ?TIMEOUT),
+                    ?TDEF_FE(t_return_400_for_att_content_type_not_a_string, ?TIMEOUT),
+                    ?TDEF_FE(t_return_200_for_att_stored_with_bad_content_type, ?TIMEOUT),
                     ?TDEF_FE(t_return_update_seq_when_set_on_all_docs, ?TIMEOUT),
                     ?TDEF_FE(t_not_return_update_seq_when_unset_on_all_docs, ?TIMEOUT),
                     ?TDEF_FE(t_return_correct_id_on_doc_copy, ?TIMEOUT),
@@ -207,6 +209,34 @@ t_return_409_for_put_att_nonexistent_rev(Db) ->
     {Status, Response} = req(put, url(Db, "t_return_404/file.erl?rev=1-000"), attachment_doc()),
     ?assertEqual(409, Status),
     ?assertMatch(#{<<"error">> := <<"not_found">>, <<"reason">> := <<"missing_rev">>}, Response).
+
+t_return_400_for_att_content_type_not_a_string(Db) ->
+    lists:foreach(
+        fun(Type) ->
+            Att = #{~"content_type" => Type, ~"data" => ~"aGVsbG8="},
+            Doc = #{~"_id" => ~"badtype", ~"_attachments" => #{~"a.txt" => Att}},
+            {Status, Response} = req(put, url(Db, "badtype"), Doc),
+            ?assertEqual(400, Status),
+            ?assertMatch(#{~"error" := ~"bad_request"}, Response),
+            {Status1, _} = req(post, url(Db, "_bulk_docs"), #{~"docs" => [Doc]}),
+            ?assertEqual(400, Status1)
+        end,
+        [[~"text/plain"], [], 5, null, #{}]
+    ).
+
+t_return_200_for_att_stored_with_bad_content_type(Db) ->
+    % See issue #6800
+    Att = couch_att:new([{name, ~"a.txt"}, {type, [~"text/plain"]}, {data, ~"hello"}]),
+    Doc = #doc{id = ~"oldtype", body = {[]}, atts = [Att]},
+    {ok, _} = fabric:update_doc(Db, Doc, [?ADMIN_CTX]),
+    {ok, Status, Headers, Body} = test_request:get(url(Db, "oldtype/a.txt"), [?AUTH]),
+    ?assertEqual(200, Status),
+    ?assertEqual(~"application/octet-stream", proplists:get_value(~"content-type", Headers)),
+    ?assertEqual(~"hello", Body),
+    % can still update the doc with stub att form
+    {200, #{} = Json} = req(get, url(Db, "oldtype")),
+    {Status1, _} = req(put, url(Db, "oldtype"), Json#{~"foo" => ~"bar"}),
+    ?assertEqual(201, Status1).
 
 t_return_update_seq_when_set_on_all_docs(Db) ->
     [create_doc(Db, "testdoc" ++ ?i2l(I)) || I <- lists:seq(1, 3)],

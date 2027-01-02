@@ -1881,9 +1881,10 @@ db_attachment_req(#httpd{method = 'GET', mochi_req = MochiReq} = Req, Db, DocId,
         atts = Atts
     } = Doc = couch_doc_open(Db, DocId, Rev, Options),
     Att = get_existing_attachment(Atts, FileName),
-    [Type, Enc, DiskLen, AttLen, Md5] = couch_att:fetch(
+    [Type0, Enc, DiskLen, AttLen, Md5] = couch_att:fetch(
         [type, encoding, disk_len, att_len, md5], Att
     ),
+    Type = attachment_content_type(Type0),
     Refs = monitor_attachments(Att),
     try
         Etag =
@@ -2488,11 +2489,28 @@ validate_revs(_Doc, false) ->
 validate_attachment_names(Doc) ->
     lists:foreach(
         fun(Att) ->
-            Name = couch_att:fetch(name, Att),
-            validate_attachment_name(Name)
+            [Name, Type] = couch_att:fetch([name, type], Att),
+            validate_attachment_name(Name),
+            couch_att:is_stub(Att) orelse validate_attachment_type(Type)
         end,
         Doc#doc.atts
     ).
+
+validate_attachment_type(Type) when is_binary(Type) ->
+    ok;
+validate_attachment_type(_) ->
+    throw({bad_request, ~"Attachment content_type must be a string"}).
+
+% Check attachment content type. We may have stored a goofy attachment content
+% type due to issue #6300 so return those as binaries as opposed to crashing.
+% (Copied from validate_header/1 from cowlib cow_http.erl)
+attachment_content_type(Type) when is_binary(Type) ->
+    case binary:match(Type, [~"\r", ~"\n", ~"\0"]) of
+        nomatch -> Type;
+        _ -> ?DEFAULT_ATTACHMENT_CONTENT_TYPE
+    end;
+attachment_content_type(_) ->
+    ?DEFAULT_ATTACHMENT_CONTENT_TYPE.
 
 validate_attachment_name(Name) when is_list(Name) ->
     validate_attachment_name(list_to_binary(Name));
